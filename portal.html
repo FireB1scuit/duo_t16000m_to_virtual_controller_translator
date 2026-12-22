@@ -72,6 +72,21 @@
   .check input { width: 22px; height: 22px; }
   #saved { font-size: 13px; color: var(--good); min-height: 18px; text-align: right; }
   #saved.bad { color: var(--bad); }
+  .pod { display: grid; grid-template-columns: 44px 1fr 44px; gap: 12px; align-items: center; }
+  .engine { position: relative; height: 110px; border-radius: 10px; background: var(--field); border: 1px solid var(--line); overflow: hidden; }
+  .engine i, .steer i { position: absolute; background: var(--accent); }
+  .engine i { left: 0; right: 0; }
+  .engine::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--muted); }
+  .engine span { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; font-size: 12px; font-weight: 700; }
+  .pod-mid { display: grid; gap: 10px; }
+  .steer { position: relative; height: 22px; border-radius: 8px; background: var(--field); border: 1px solid var(--line); overflow: hidden; }
+  .steer i { top: 0; bottom: 0; }
+  .steer::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px solid var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; color: var(--muted); }
+  .chip.on { background: var(--good); border-color: var(--good); color: #062a1a; font-weight: 700; }
+  #diagram-link { display: block; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--field); }
+  #diagram-img { display: block; width: 100%; height: auto; min-height: 120px; }
   #offline { display: none; background: var(--bad); color: #fff; border-radius: 10px; padding: 10px 14px; font-weight: 600; }
 </style>
 </head>
@@ -79,6 +94,31 @@
 <main>
   <h1>HOSAS Portal</h1>
   <div id="offline">Lost contact with the translator.</div>
+
+  <section>
+    <h2>Two-stick mode</h2>
+    <div class="stack">
+      <div class="tabs" id="style-tabs">
+        <button data-style="standard">Standard</button>
+        <button data-style="podracer">Podracing</button>
+      </div>
+      <p class="hint" id="style-hint"></p>
+      <div class="pod" id="pod">
+        <div class="engine" id="engine-left"><i></i><span>L</span></div>
+        <div class="pod-mid">
+          <div class="steer" id="steer"><i></i></div>
+          <div class="chips">
+            <span class="chip" id="chip-accel">ZR accelerate</span>
+            <span class="chip" id="chip-brake">B air brakes</span>
+            <span class="chip" id="chip-boost">Boost charging</span>
+          </div>
+        </div>
+        <div class="engine" id="engine-right"><i></i><span>R</span></div>
+      </div>
+      <a id="diagram-link" href="/diagram.svg" target="_blank" rel="noopener"><img id="diagram-img" alt="Diagram of how the sticks are mapped to the Switch controller"></a>
+      <p class="hint">Tap the diagram to open it full size, then pinch to zoom. It always shows the mapping and mode in use right now.</p>
+    </div>
+  </section>
 
   <section id="switch-card">
     <h2>Nintendo Switch</h2>
@@ -182,10 +222,11 @@ function targetLabel(name) {
 // ---------------------------------------------------------------- status --
 function render(next) {
   status = next;
+  renderStyle();
   renderSwitch();
   renderSticks();
   renderProfiles();
-  if (editing && editing.config && shownMode !== status.sticks.mode) buildEditor();
+  if (editing && editing.config && shownMode !== editorKey()) buildEditor();
   highlightPressed();
 }
 
@@ -193,6 +234,45 @@ function render(next) {
 // "left", and it has its own button and hat mapping.
 const single = () => status.sticks.mode === "single";
 const mapSide = () => (single() ? "single" : side);
+const podracer = () => !single() && status.duo_style === "podracer";
+const editorKey = () => status.sticks.mode + "/" + status.duo_style;
+let diagramVersion = 0;
+
+function renderStyle() {
+  for (const tab of document.querySelectorAll("#style-tabs button")) {
+    tab.classList.toggle("on", tab.dataset.style === status.duo_style);
+    tab.disabled = single();
+  }
+  $("style-hint").textContent = single()
+    ? "Only one stick is plugged in, so it runs single-stick mode; this applies once both are back."
+    : podracer()
+      ? "Star Wars Episode I: Racer (Racing controls). Each stick is one engine: push one further forward to steer, both forward to accelerate, both fully forward to charge the boost, both back for air brakes."
+      : "Left stick and right stick work like a normal controller's two sticks.";
+
+  const pod = status.sticks.pod;
+  $("pod").style.display = podracer() && pod ? "" : "none";
+  if (pod) {
+    for (const [name, value] of [["left", pod.left], ["right", pod.right]]) {
+      const bar = $("engine-" + name).querySelector("i");
+      bar.style.top = value >= 0 ? (50 - value * 50) + "%" : "50%";
+      bar.style.bottom = value >= 0 ? "50%" : (50 + value * 50) + "%";
+    }
+    const steer = $("steer").querySelector("i");
+    steer.style.left = pod.steer >= 0 ? "50%" : (50 + pod.steer * 50) + "%";
+    steer.style.right = pod.steer >= 0 ? (50 - pod.steer * 50) + "%" : "50%";
+    $("chip-accel").classList.toggle("on", pod.accelerating);
+    $("chip-brake").classList.toggle("on", pod.braking);
+    $("chip-boost").classList.toggle("on", pod.charging);
+  }
+
+  const key = JSON.stringify([status.duo_style, status.sticks.mode, status.active_config, diagramVersion,
+    status.sticks.left && status.sticks.left.port, status.sticks.right && status.sticks.right.port]);
+  const img = $("diagram-img");
+  if (img.dataset.key !== key) {
+    img.dataset.key = key;
+    img.src = "/diagram.svg?v=" + encodeURIComponent(key);
+  }
+}
 
 function renderSwitch() {
   const sw = status.switch;
@@ -284,6 +364,14 @@ function mappingRow(label, section, key) {
   row.dataset.key = key;
   row.dataset.section = section;
   const select = document.createElement("select");
+  const fixed = podracer() && section === side + "_buttons" ? meta.podracer_buttons[side][key] : null;
+  if (fixed) {
+    // Podracing sets these itself, whatever the mapping says.
+    select.append(new Option(targetLabel(fixed) + "  (set by Podracing)", fixed));
+    select.disabled = true;
+    row.append(label, select);
+    return row;
+  }
   select.append(new Option("—", UNMAPPED), ...meta.targets.map((name) => new Option(targetLabel(name), name)));
   select.value = editing.config[section][key] || UNMAPPED;
   select.disabled = editing.read_only;
@@ -323,20 +411,23 @@ function buildEditor() {
     : "Changes are saved as you make them and apply right away.";
   $("saved").textContent = "";
 
-  shownMode = status.sticks.mode;
+  shownMode = editorKey();
   $("side-tabs").style.display = single() ? "none" : "";
   const side = mapSide();
   const map = $("map");
   map.replaceChildren();
   const triggerName = status.switch.available ? (side === "left" ? "ZL" : "ZR") : (side === "left" ? "LT" : "RT");
+  const fixedTrigger = podracer() ? targetLabel(meta.podracer_buttons[side].trigger) : triggerName;
   const note = document.createElement("p");
   note.className = "hint";
   note.textContent = (single() ? "Single-stick mode: the stick is the left stick, with its own buttons and hat below. " : "")
-    + `The trigger is always ${triggerName}. Press something on the stick to see which row it is.`;
+    + (podracer() ? "Podracing mode sets the trigger and buttons 1–3 (greyed out); the hat and base buttons follow this mapping. " : "")
+    + `The trigger is ${fixedTrigger}. Press something on the stick to see which row it is.`;
   map.append(note);
 
   // The single stick drives the controller's left stick, so that side's setting applies.
-  map.append(checkRow(single() ? "invert_y_left" : "invert_y_" + side, "Invert up / down"));
+  // In Podracing forward is always thrust, so there is nothing to invert.
+  if (!podracer()) map.append(checkRow(single() ? "invert_y_left" : "invert_y_" + side, "Invert up / down"));
 
   map.append(heading("Throttle (both sticks)"));
   map.append(checkRow("throttle_sensitivity", "Throttle sets that stick's sensitivity"));
@@ -381,6 +472,7 @@ function queueSave() {
     try {
       await api("/api/config", { name: editing.name, config: editing.config });
       $("saved").textContent = "Saved ✓";
+      diagramVersion += 1;
     } catch (error) {
       $("saved").className = "bad";
       $("saved").textContent = "Not saved: " + error.message;
@@ -407,10 +499,13 @@ $("new-btn").onclick = async () => {
 $("delete-btn").onclick = () => {
   if (confirm(`Delete the mapping "${editing.name}"?`)) act("/api/config/delete", { name: editing.name });
 };
-for (const tab of document.querySelectorAll(".tabs button")) {
+for (const tab of document.querySelectorAll("#style-tabs button")) {
+  tab.onclick = () => act("/api/duo_style", { style: tab.dataset.style });
+}
+for (const tab of document.querySelectorAll("#side-tabs button")) {
   tab.onclick = () => {
     side = tab.dataset.side;
-    for (const other of document.querySelectorAll(".tabs button")) other.classList.toggle("on", other === tab);
+    for (const other of document.querySelectorAll("#side-tabs button")) other.classList.toggle("on", other === tab);
     if (editing && editing.config) buildEditor();
   };
 }

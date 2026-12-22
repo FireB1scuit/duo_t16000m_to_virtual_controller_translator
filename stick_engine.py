@@ -257,7 +257,79 @@ def compute_single_state(state, config):
     })
 
 
-def compute_virtual_state(left_state, right_state, config):
+# Podracer: how far (0..1) the combined thrust has to go before ZR is held,
+# how far back both engines have to be for the air brakes, and how far
+# forward both have to be to charge the boost.
+PODRACER_THRUST = 0.25
+PODRACER_BRAKE = 0.4
+PODRACER_BOOST_CHARGE = 0.9
+
+
+def podracer_thrust(left, right):
+    """Combined thrust (-1..1) of two engines, each -1 (back) to 1 (forward).
+    Both forward: the stronger one sets it, so steering costs no thrust. One
+    forward, one back: the back one scrubs the forward one's thrust. Both
+    back: their average, so both fully back is full braking."""
+    if left >= 0 and right >= 0:
+        return max(left, right)
+    if left <= 0 and right <= 0:
+        return (left + right) / 2.0
+    forward, back = (left, right) if left > 0 else (right, left)
+    return forward * (1.0 - abs(back))
+
+
+def podracer_buttons(config, side):
+    """One stick's button mapping in podracer mode: the mapping's own, with
+    the trigger and stick-top buttons replaced (see PODRACER_STICK_BUTTONS)."""
+    overrides = config_store.PODRACER_STICK_BUTTONS[side]
+    buttons = {k: v for k, v in config[side + "_buttons"].items() if k not in overrides}
+    for key, name in overrides.items():
+        buttons[str(config["trigger_button"]) if key == "trigger" else key] = name
+    return buttons
+
+
+def compute_podracer_state(left_state, right_state, config):
+    """Podracer mode (config_store.DUO_PODRACER), for Star Wars Episode I:
+    Racer's Racing control scheme. Each stick's forward/back is one engine:
+      - the difference between them steers (left stick X), scaled by the
+        average of the two throttle-slider sensitivities;
+      - their combined thrust (podracer_thrust) holds ZR, and both pulled
+        back presses the air brakes (B);
+      - both fully forward also pushes the left stick forward, which is how
+        the game charges the boost;
+      - leaning both sideways rolls (right stick X).
+    The up/down inversion settings don't apply: forward is always thrust.
+    Same shape as compute_virtual_state(), plus "pod" for display."""
+    deadzone = config["stick_deadzone"]
+    left = -apply_deadzone(safe_axis(left_state["axes"], config["stick_y_axis"]), deadzone)
+    right = -apply_deadzone(safe_axis(right_state["axes"], config["stick_y_axis"]), deadzone)
+    lean = (
+        apply_deadzone(safe_axis(left_state["axes"], config["stick_x_axis"]), deadzone)
+        + apply_deadzone(safe_axis(right_state["axes"], config["stick_x_axis"]), deadzone)
+    ) / 2.0
+
+    left_sensitivity = throttle_sensitivity(left_state, config)
+    right_sensitivity = throttle_sensitivity(right_state, config)
+    thrust = podracer_thrust(left, right)
+    steer = max(-1.0, min(1.0, left - right)) * (left_sensitivity + right_sensitivity) / 2.0
+    charging = min(left, right) >= PODRACER_BOOST_CHARGE
+
+    active_buttons = _active_target_names(left_state, podracer_buttons(config, "left"), config["left_hat"])
+    active_buttons |= _active_target_names(right_state, podracer_buttons(config, "right"), config["right_hat"])
+    if thrust >= PODRACER_THRUST:
+        active_buttons.add("RIGHT_TRIGGER")
+    if thrust <= -PODRACER_BRAKE:
+        active_buttons.add("A")  # the Switch's B: air brakes
+
+    return _pull_mapped_triggers({
+        "lx": steer, "ly": 1.0 if charging else 0.0, "rx": lean, "ry": 0.0, "lt": 0.0, "rt": 0.0,
+        "left_sensitivity": left_sensitivity, "right_sensitivity": right_sensitivity,
+        "active_buttons": active_buttons,
+        "pod": {"left": left, "right": right, "thrust": thrust, "steer": steer, "charging": charging},
+    })
+
+
+def compute_virtual_state(left_state, right_state, config, duo_style=config_store.DUO_STANDARD):
     """Maps raw left/right stick state through a config into what the
     virtual controller would show: processed stick axes, LT/RT, and the set
     of active button target names. The single source of truth for both
@@ -265,9 +337,12 @@ def compute_virtual_state(left_state, right_state, config):
     shown), so they can't drift apart.
 
     right_state None means single-stick mode, with left_state as the one
-    stick (see compute_single_state)."""
+    stick (see compute_single_state); with two sticks, duo_style picks
+    between the standard layout and podracer mode (compute_podracer_state)."""
     if right_state is None:
         return compute_single_state(left_state, config)
+    if duo_style == config_store.DUO_PODRACER:
+        return compute_podracer_state(left_state, right_state, config)
     lx = apply_deadzone(safe_axis(left_state["axes"], config["stick_x_axis"]), config["stick_deadzone"])
     ly = apply_deadzone(safe_axis(left_state["axes"], config["stick_y_axis"]), config["stick_deadzone"])
     rx = apply_deadzone(safe_axis(right_state["axes"], config["stick_x_axis"]), config["stick_deadzone"])
@@ -321,6 +396,8 @@ class GamepadController:
             | set(config["left_hat"].values())
             | set(config["right_hat"].values())
             | set(config["single_hat"].values())
+            | {name for side in config_store.PODRACER_STICK_BUTTONS.values() for name in side.values()}
+            | {"A", "RIGHT_TRIGGER"}  # podracer air brakes and thrust
         )
         self.all_buttons = self._vg_buttons(mapped_names)
 
@@ -386,6 +463,8 @@ class StickManager:
         # sampling on a timer of its own.
         self.changed = threading.Event()
         self._poll_hz = None
+        # How two sticks drive the pad: config_store.DUO_STANDARD or DUO_PODRACER.
+        self.duo_style = config_store.DUO_STANDARD
 
     # -- connection -------------------------------------------------
     def find_sticks(self):
@@ -482,7 +561,7 @@ class StickManager:
                     self.changed.set()
                 with self._gamepad_lock:
                     if self.gamepad_active and self._gamepad is not None:
-                        self._gamepad.update(compute_virtual_state(left_raw, right_raw, self.config))
+                        self._gamepad.update(compute_virtual_state(left_raw, right_raw, self.config, self.duo_style))
             except Exception as exc:  # keep the loop alive; surface the error to the GUI
                 self.last_error = str(exc)
             ticker.wait()
@@ -497,7 +576,7 @@ class StickManager:
         snap = self.get_snapshot()
         if snap["left"] is None:
             return None
-        return compute_virtual_state(snap["left"], snap["right"], self.config)
+        return compute_virtual_state(snap["left"], snap["right"], self.config, self.duo_style)
 
     # -- virtual controller -------------------------------------------
     def start_gamepad(self):

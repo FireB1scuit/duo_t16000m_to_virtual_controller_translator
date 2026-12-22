@@ -71,11 +71,35 @@ sudo env HOME=$HOME .venv/bin/python web_portal.py      # then open http://<this
 
 - **Nintendo Switch** — Connect/Disconnect the emulated controller, **Pairing mode** for a Switch that doesn't know it yet (open **Controllers → Change Grip/Order** on the Switch), and a picker for which paired Switch to reconnect to when there is more than one.
 - **Sticks** — shows which USB port is Left and which is Right with a live dot per stick. **Swap sides** flips them; **Wiggle to set** makes whichever stick you move the left one. The choice is saved per USB port.
+- **Two-stick mode** (top of the page) — **Standard** or **Podracing**; see [Podracing mode](#podracing-mode). Below it is a diagram of the mapping in use right now, sticks → Switch Pro Controller: tap it to open it full size and pinch to zoom (it's also at `/diagram.svg`).
 - **Button mapping** — pick the active mapping and edit custom ones (buttons, hats, Y-inversion, throttle sensitivity); the row for whatever you press on a stick lights up. Changes save as you make them and apply immediately.
 
 Everything is remembered (same files as the GUI), including whether it was connected — so after a restart it reconnects to the Switch by itself. `--port N` / `--host ADDR` change where it listens; `--no-switch` runs it without root or Bluetooth, for editing mappings only. There is no login: anyone on your network can open the page.
 
 To start it at boot, see the comments in [hosas-portal.service](hosas-portal.service). It replaces `switch_bridge.py` — only one of the two can use the Bluetooth adapter at a time.
+
+##### Podracing mode
+
+For *Star Wars Episode I: Racer* on the Switch, with the game's **Racing** control scheme. With two sticks plugged in, switch **Two-stick mode** to **Podracing** at the top of the portal: each stick's forward/back is then one engine, like the two Joy-Cons in the game.
+
+| Sticks | Switch | In the game |
+| --- | --- | --- |
+| One stick further forward than the other | Left stick left/right | Steer (left engine ahead turns right) |
+| Combined thrust past 25% | ZR held | Accelerate |
+| Both fully forward | Left stick up (plus ZR) | Charges the boost |
+| Both pulled back | B | Air brakes |
+| Both leaned left/right | Right stick left/right | Roll |
+
+Combined thrust follows [the Galactic Racer HOSAS binder](https://github.com/JaffaQuake/Star-Wars-Galactic-Racer-HOSAS-HOTAS-Binder): with both forward the stronger stick sets it, so steering costs no thrust; one forward and one back scrubs the forward one's thrust. The Switch's ZR is on/off, so thrust is too. The throttle sliders scale steering instead of the stick, and the up/down inversion settings don't apply.
+
+The trigger and stick-top buttons get a fixed layout (`PODRACER_STICK_BUTTONS` in [config_store.py](config_store.py)); the hats and base buttons keep the active mapping's:
+
+| Stick | Trigger | Button 1 | Button 2 | Button 3 |
+| --- | --- | --- | --- | --- |
+| Left | ZL (slide) | B (air brakes) | X (weapon/taunt) | L (look behind) |
+| Right | A (boost) | R (repair) | Y (slide) | ZR (full thrust) |
+
+The mode is remembered between runs. It only applies with two sticks; with one plugged in, single-stick mode is used as before.
 
 ##### Running headless: turn the desktop off
 
@@ -164,6 +188,7 @@ python main.py                 # run the translator (Ctrl+C to stop)
 | [main.py](main.py) | The headless CLI (`--test` / `--debug` / `--recalibrate` / `--config`), built on the same `config_store.py` / `stick_engine.py`. |
 | [switch_bridge.py](switch_bridge.py) | Linux: sends the sticks to a Nintendo Switch over Bluetooth (NXBT). |
 | [web_portal.py](web_portal.py), [portal.html](portal.html) | Linux: the Switch bridge with a phone-friendly web page for connecting, pairing, left/right USB ports, and editing mappings. |
+| [diagram.py](diagram.py) | Draws the mapping in use as an SVG diagram (sticks → Switch Pro Controller) for the portal. |
 | [hosas-portal.service](hosas-portal.service), [setup_hotspot.sh](setup_hotspot.sh) | Linux: start the portal at boot, and the Wi-Fi hotspot the phone joins to reach it. |
 | [build.ps1](build.ps1) | Packages `gui.py` into `dist\HOSAS Translator.exe` via PyInstaller. |
 

@@ -4,7 +4,8 @@ Linux-only: a small web page for running the Switch bridge from a phone.
 Serves portal.html on the local network and does what switch_bridge.py
 does, but controllable while it runs: connect/disconnect the emulated Pro
 Controller, put it in pairing mode, choose which USB port is the left
-stick, and edit the button mappings. With one stick plugged in it switches
+stick, switch two sticks between standard and podracing mode, see a
+diagram of the mapping in use, and edit the button mappings. With one stick plugged in it switches
 to single-stick mode by itself, and back when the second one returns.
 Everything is saved under ~/.config/HOSAS_Translator/ (the same files the
 GUI uses), so it comes back the way it was left - including reconnecting to
@@ -39,6 +40,7 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")  # no display when run under s
 import pygame
 
 import config_store
+import diagram
 from stick_engine import StickManager, list_stick_ports, throttle_sensitivity
 from switch_bridge import XBOX_TO_SWITCH, build_packet, start_pairing_agent
 
@@ -121,6 +123,8 @@ class Portal:
 
         self.active_name = config_store.get_last_active_config()
         self.manager.set_config(config_store.load_config(self.active_name))
+        style = config_store.get_setting("duo_style", config_store.DUO_STANDARD)
+        self.manager.duo_style = style if style in config_store.DUO_STYLES else config_store.DUO_STANDARD
 
         self._stick_ports = None  # (port, device) of each stick when connected
         self.sticks_message = "Looking for the sticks..."
@@ -332,6 +336,14 @@ class Portal:
                     "hat": list(state["hat"]),
                     "sensitivity": round(throttle_sensitivity(state, config), 2),
                 }
+        if connected and self.manager.mode == config_store.MODE_DUO and self.manager.duo_style == config_store.DUO_PODRACER:
+            vs = self.manager.virtual_state()
+            if vs is not None:
+                sticks["pod"] = {
+                    **{key: round(value, 2) if isinstance(value, float) else value for key, value in vs["pod"].items()},
+                    "accelerating": vs["rt"] > 0.5,
+                    "braking": "A" in vs["active_buttons"],
+                }
         identify_until = self._identify_until
         return {
             "sticks": sticks,
@@ -347,7 +359,14 @@ class Portal:
             },
             "active_config": self.active_name,
             "configs": config_names(),
+            "duo_style": self.manager.duo_style,
         }
+
+    def diagram(self):
+        connected = self.manager.is_connected()
+        mode = self.manager.mode if connected else config_store.MODE_DUO
+        ports = self.manager.stick_ports() if connected else (None, None)
+        return diagram.render(self.manager.config, self.active_name, mode, self.manager.duo_style, ports)
 
     def get_config(self, name):
         self._require_existing(name)
@@ -366,6 +385,7 @@ class Portal:
             "/api/switch": self._post_switch,
             "/api/sticks": self._post_sticks,
             "/api/active": self._post_active,
+            "/api/duo_style": self._post_duo_style,
             "/api/config": self._post_config,
             "/api/config/delete": self._post_delete,
         }.get(path)
@@ -429,6 +449,13 @@ class Portal:
         self.active_name = name
         config_store.set_last_active_config(name)
 
+    def _post_duo_style(self, data):
+        style = data.get("style")
+        if style not in config_store.DUO_STYLES:
+            raise ValueError("Unknown two-stick mode.")
+        self.manager.duo_style = style
+        config_store.set_setting("duo_style", style)
+
     def _post_config(self, data):
         """Saves a custom mapping; with "activate" it also becomes the one in use."""
         name = data.get("name")
@@ -472,11 +499,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
             elif url.path == "/api/status":
                 self._send(200, self.portal.status())
+            elif url.path == "/diagram.svg":
+                self._send(200, self.portal.diagram().encode(), "image/svg+xml; charset=utf-8")
             elif url.path == "/api/meta":
                 self._send(200, {
                     "targets": list(config_store.BUTTON_NAME_MAP),
                     "switch_names": {**XBOX_TO_SWITCH, "LEFT_TRIGGER": "ZL", "RIGHT_TRIGGER": "ZR"},
                     "buttons": config_store.MAPPABLE_BUTTON_INDICES,
+                    "podracer_buttons": config_store.PODRACER_STICK_BUTTONS,
                     "hat_directions": [[x, y, label] for x, y, label in config_store.HAT_DIRECTIONS],
                 })
             elif url.path == "/api/config":

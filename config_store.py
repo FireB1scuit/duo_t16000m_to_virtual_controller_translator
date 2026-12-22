@@ -154,6 +154,34 @@ UNMAPPED = "(unmapped)"
 MODE_DUO = "duo"
 MODE_SINGLE = "single"
 
+# How two sticks drive the pad (a remembered setting, not part of a mapping):
+#   - "standard": left stick/right stick, as above.
+#   - "podracer": for Star Wars Episode I: Racer on the Switch. Each stick's
+#     forward/back is one engine, and the two together steer and throttle
+#     (see stick_engine.compute_podracer_state).
+DUO_STANDARD = "standard"
+DUO_PODRACER = "podracer"
+DUO_STYLES = (DUO_STANDARD, DUO_PODRACER)
+
+# Podracer: the trigger and stick-top buttons of each stick, replacing the
+# mapping's for those buttons (the hat and base buttons keep the mapping's).
+# Xbox names, like the mappings; the comments give the Switch button and
+# what it does in the game's Racing control scheme.
+PODRACER_STICK_BUTTONS = {
+    "left": {
+        "trigger": "LEFT_TRIGGER",   # ZL: slide
+        "1": "A",                    # B: air brakes
+        "2": "Y",                    # X: weapon / taunt
+        "3": "LEFT_SHOULDER",        # L: look behind
+    },
+    "right": {
+        "trigger": "B",              # A: boost
+        "1": "RIGHT_SHOULDER",       # R: repair
+        "2": "X",                    # Y: slide
+        "3": "RIGHT_TRIGGER",        # ZR: full thrust whatever the sticks say
+    },
+}
+
 # Every non-center direction a hat can report, in a stable display order.
 HAT_DIRECTIONS = [
     (0, 1, "Up"),
