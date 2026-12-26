@@ -175,8 +175,8 @@ PODRACER_STICK_BUTTONS = {
         "3": "LEFT_SHOULDER",        # L: look behind
     },
     "right": {
-        "trigger": "B",              # A: boost
-        "1": "RIGHT_SHOULDER",       # R: repair
+        "trigger": "RIGHT_SHOULDER", # R: repair
+        "1": "B",                    # A: boost
         "2": "X",                    # Y: slide
         "3": "RIGHT_TRIGGER",        # ZR: full thrust whatever the sticks say
     },

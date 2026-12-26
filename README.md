@@ -97,7 +97,7 @@ The trigger and stick-top buttons get a fixed layout (`PODRACER_STICK_BUTTONS` i
 | Stick | Trigger | Button 1 | Button 2 | Button 3 |
 | --- | --- | --- | --- | --- |
 | Left | ZL (slide) | B (air brakes) | X (weapon/taunt) | L (look behind) |
-| Right | A (boost) | R (repair) | Y (slide) | ZR (full thrust) |
+| Right | R (repair) | A (boost) | Y (slide) | ZR (full thrust) |
 
 The mode is remembered between runs. It only applies with two sticks; with one plugged in, single-stick mode is used as before.
 

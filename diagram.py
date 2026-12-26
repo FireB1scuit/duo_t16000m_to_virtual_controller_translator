@@ -358,7 +358,7 @@ def render(config, config_name, mode, duo_style, ports=(None, None)):
         svg.add(f'<rect class="card" x="40" y="{box_top}" width="{WIDTH - 80}" height="100" rx="14"/>')
         svg.text(64, box_top + 38, "Podracing: each stick is one engine. Push one further forward than the other to steer; "
                  "forward thrust holds ZR.", "big")
-        svg.text(64, box_top + 72, "Both fully forward also charges the boost (L stick up); then pull the right trigger to boost. "
+        svg.text(64, box_top + 72, "Both fully forward also charges the boost (L stick up); then press right stick button 1 to boost. "
                  "Both pulled back = air brakes. Lean both sideways = roll.", "lbl")
 
     body = "\n".join(svg.parts)
