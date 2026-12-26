@@ -169,13 +169,13 @@ DUO_STYLES = (DUO_STANDARD, DUO_PODRACER)
 # what it does in the game's Racing control scheme.
 PODRACER_STICK_BUTTONS = {
     "left": {
-        "trigger": "LEFT_TRIGGER",   # ZL: slide
+        "trigger": "A",              # B: air brakes (same as button 1)
         "1": "A",                    # B: air brakes
         "2": "Y",                    # X: weapon / taunt
         "3": "LEFT_SHOULDER",        # L: look behind
     },
     "right": {
-        "trigger": "RIGHT_SHOULDER", # R: repair
+        "trigger": "B",              # A: boost (same as button 1)
         "1": "B",                    # A: boost
         "2": "X",                    # Y: slide
         "3": "RIGHT_TRIGGER",        # ZR: full thrust whatever the sticks say

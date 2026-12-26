@@ -92,12 +92,12 @@ For *Star Wars Episode I: Racer* on the Switch, with the game's **Racing** contr
 
 Combined thrust follows [the Galactic Racer HOSAS binder](https://github.com/JaffaQuake/Star-Wars-Galactic-Racer-HOSAS-HOTAS-Binder): with both forward the stronger stick sets it, so steering costs no thrust; one forward and one back scrubs the forward one's thrust. The Switch's ZR is on/off, so thrust is too. The throttle sliders scale steering instead of the stick, and the up/down inversion settings don't apply.
 
-The trigger and stick-top buttons get a fixed layout (`PODRACER_STICK_BUTTONS` in [config_store.py](config_store.py)); the hats and base buttons keep the active mapping's:
+The trigger and stick-top buttons get a fixed layout (`PODRACER_STICK_BUTTONS` in [config_store.py](config_store.py)); the hats and base buttons keep the active mapping's. Each trigger does the same as its stick's button 1:
 
 | Stick | Trigger | Button 1 | Button 2 | Button 3 |
 | --- | --- | --- | --- | --- |
-| Left | ZL (slide) | B (air brakes) | X (weapon/taunt) | L (look behind) |
-| Right | R (repair) | A (boost) | Y (slide) | ZR (full thrust) |
+| Left | B (air brakes) | B (air brakes) | X (weapon/taunt) | L (look behind) |
+| Right | A (boost) | A (boost) | Y (slide) | ZR (full thrust) |
 
 The mode is remembered between runs. It only applies with two sticks; with one plugged in, single-stick mode is used as before.
 
