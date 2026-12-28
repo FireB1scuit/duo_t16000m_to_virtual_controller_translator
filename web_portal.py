@@ -263,10 +263,12 @@ class Portal:
         """True when it's time to call the known Switches again."""
         if self._waiting_since is None:
             self._waiting_since = now
+        from nxbt_fixes import switch_is_connected  # only on Linux, with Bluetooth in use
+
         waited = now - self._waiting_since
         if not self.known_switches or waited < RECONNECT_SECONDS:
             return False
-        return waited >= HANDSHAKE_SECONDS or not self.nx.switch_is_connected()
+        return waited >= HANDSHAKE_SECONDS or not switch_is_connected()
 
     def _check_link(self, now):
         if self.nx is None:

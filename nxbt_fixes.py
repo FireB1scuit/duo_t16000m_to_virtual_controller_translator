@@ -23,21 +23,81 @@ What goes wrong in NXBT, and what is done about it here:
 - A Switch that dropped the link twice while connecting was unpaired. That
   only makes sense when pairing.
 - The machine stopped being discoverable after 3 minutes of pairing mode.
+
+And one BlueZ default: a Switch pairs anew each time it is on the Change
+Grip/Order screen, and BlueZ refuses that from a device it still has an
+older pairing with. While NXBT runs, bluetoothd gets a config that asks the
+pairing agent (switch_bridge.start_pairing_agent) instead.
 """
 
 import multiprocessing
 import queue
+import re
 import signal
 import sys
 import time
 import traceback
+from pathlib import Path
 
 import dbus
 import nxbt.nxbt as core
-from nxbt.bluez import DEVICE_INTERFACE, SERVICE_NAME
+from nxbt.bluez import DEVICE_INTERFACE, SERVICE_NAME, _run_command
 from nxbt.controller.server import ControllerServer
 
 CREATE_TIMEOUT_SECONDS = 40  # longer than D-Bus's own 25 s call timeout
+
+# All under /run: gone after a reboot, and nothing in /etc is touched.
+SERVICE_PATH = Path("/lib/systemd/system/bluetooth.service")
+OVERRIDE_PATH = Path("/run/systemd/system/bluetooth.service.d/nxbt.conf")
+SYSTEM_CONFIG_PATH = Path("/etc/bluetooth/main.conf")
+CONFIG_PATH = Path("/run/nxbt-bluetooth-main.conf")
+
+
+def bluetoothd_config(system_config):
+    """The system's bluetoothd config, but with re-pairing left to the agent."""
+    setting = "JustWorksRepairing = confirm"
+    kept = re.sub(r"(?m)^[ \t]*JustWorksRepairing[ \t]*=.*\n?", "", system_config)
+    config, found = re.subn(r"(?m)^\[General\][ \t]*$", f"[General]\n{setting}", kept, count=1)
+    return config if found else f"[General]\n{setting}\n{kept}"
+
+
+def toggle_clean_bluez(enable):
+    """Replaces NXBT's function of the same name: also passes the config
+    above, and restarts Bluetooth when the override is there but outdated."""
+    if enable:
+        exec_start = next(line for line in SERVICE_PATH.read_text().splitlines() if line.startswith("ExecStart="))
+        wanted = {
+            CONFIG_PATH: bluetoothd_config(SYSTEM_CONFIG_PATH.read_text() if SYSTEM_CONFIG_PATH.exists() else ""),
+            OVERRIDE_PATH: f"[Service]\nExecStart=\n{exec_start} --compat --noplugin=* --configfile={CONFIG_PATH}\n",
+        }
+        if all(path.is_file() and path.read_text() == text for path, text in wanted.items()):
+            return
+        for path, text in wanted.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+    else:
+        if not OVERRIDE_PATH.exists():
+            return
+        OVERRIDE_PATH.unlink()
+        CONFIG_PATH.unlink(missing_ok=True)
+    _run_command(["systemctl", "daemon-reload"])
+    _run_command(["systemctl", "restart", "bluetooth"])
+    time.sleep(0.5)  # let bluetoothd get going
+
+
+core.toggle_clean_bluez = toggle_clean_bluez
+
+
+def switch_is_connected():
+    """Whether a Switch has a Bluetooth connection to this machine, even if
+    it isn't accepting input yet (still pairing)."""
+    bus = dbus.SystemBus(private=True)
+    try:
+        root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
+        devices = [ifaces[DEVICE_INTERFACE] for ifaces in root.GetManagedObjects().values() if DEVICE_INTERFACE in ifaces]
+    finally:
+        bus.close()
+    return any(d.get("Connected") and str(d.get("Alias")).upper() == "NINTENDO SWITCH" for d in devices)
 
 
 class FixedControllerServer(ControllerServer):
@@ -63,7 +123,10 @@ class FixedControllerServer(ControllerServer):
             try:
                 return super().reconnect(address)
             except OSError:
-                pass
+                # A Switch that is calling us (Change Grip/Order screen) can't
+                # get through until connect() listens: don't keep it waiting.
+                if switch_is_connected():
+                    break
         raise OSError("None of the known Switches answered", reconnect_address)
 
     def connection_reset_watchdog(self):
@@ -197,14 +260,3 @@ class FixedNxbt(core.Nxbt):
 
     def _put(self, command, **arguments):
         self.task_queue.put({"command": command, "arguments": arguments})
-
-    def switch_is_connected(self):
-        """Whether a Switch has a Bluetooth connection to this machine, even
-        if it isn't accepting input yet (still pairing)."""
-        bus = dbus.SystemBus(private=True)
-        try:
-            root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
-            devices = [ifaces[DEVICE_INTERFACE] for ifaces in root.GetManagedObjects().values() if DEVICE_INTERFACE in ifaces]
-        finally:
-            bus.close()
-        return any(d.get("Connected") and str(d.get("Alias")).upper() == "NINTENDO SWITCH" for d in devices)
