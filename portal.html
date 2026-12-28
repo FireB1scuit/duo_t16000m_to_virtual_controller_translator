@@ -285,7 +285,8 @@ function renderSwitch() {
     initializing: ["warn", "Starting Bluetooth…", ""],
     reconnecting: ["warn", "Reconnecting…", "The Switch has to be on, and not on the Change Grip/Order screen."],
     connecting: ["warn", pairing ? "Pairing mode" : "Waiting for the Switch",
-      "On the Switch open Controllers → Change Grip/Order. It pairs by itself from there."],
+      "On the Switch open Controllers → Change Grip/Order. It pairs by itself from there." +
+      (sw.selected && sw.known.length > 1 ? ` Other paired Switches are refused while ${sw.selected} is picked below.` : "")],
     connected: ["good", "Connected", sw.address ? `Switch ${sw.address}` : ""],
   };
   const [dot, text, hint] = views[sw.state] || ["warn", sw.state, ""];

@@ -88,6 +88,25 @@ def toggle_clean_bluez(enable):
 core.toggle_clean_bluez = toggle_clean_bluez
 
 
+def refuse_switches(addresses):
+    """Has BlueZ turn away exactly these known Switches and let the others
+    in. Other devices can pose as a Switch (controller adapters do) and call
+    so eagerly that the real one never gets a turn. Pairings are kept."""
+    bus = dbus.SystemBus(private=True)
+    try:
+        root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
+        for path, ifaces in root.GetManagedObjects().items():
+            device = ifaces.get(DEVICE_INTERFACE)
+            if device is None or str(device.get("Alias")).upper() != "NINTENDO SWITCH":
+                continue
+            refuse = str(device["Address"]).upper() in addresses
+            if bool(device.get("Blocked")) != refuse:
+                properties = dbus.Interface(bus.get_object(SERVICE_NAME, path), "org.freedesktop.DBus.Properties")
+                properties.Set(DEVICE_INTERFACE, "Blocked", dbus.Boolean(refuse))
+    finally:
+        bus.close()
+
+
 def switch_is_connected():
     """Whether a Switch has a Bluetooth connection to this machine, even if
     it isn't accepting input yet (still pairing)."""

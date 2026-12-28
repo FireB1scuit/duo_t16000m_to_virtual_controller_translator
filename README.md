@@ -69,7 +69,7 @@ The first time, open **Controllers → Change Grip/Order** on the Switch; later 
 sudo env HOME=$HOME .venv/bin/python web_portal.py      # then open http://<this machine>:8080
 ```
 
-- **Nintendo Switch** — Connect/Disconnect the emulated controller, **Pairing mode** for a Switch that doesn't know it yet (open **Controllers → Change Grip/Order** on the Switch), and a picker for which paired Switch to reconnect to when there is more than one.
+- **Nintendo Switch** — Connect/Disconnect the emulated controller, **Pairing mode** for a Switch that doesn't know it yet (open **Controllers → Change Grip/Order** on the Switch), and a picker for which paired Switch to use when there is more than one. The others are refused while one is picked, which also keeps out controller adapters that pose as a Switch (they show up in the list too, and connect faster than the real one).
 - **Sticks** — shows which USB port is Left and which is Right with a live dot per stick. **Swap sides** flips them; **Wiggle to set** makes whichever stick you move the left one. The choice is saved per USB port.
 - **Two-stick mode** (top of the page) — **Standard** or **Podracing**; see [Podracing mode](#podracing-mode). Below it is a diagram of the mapping in use right now, sticks → Switch Pro Controller: tap it to open it full size and pinch to zoom (it's also at `/diagram.svg`).
 - **Button mapping** — pick the active mapping and edit custom ones (buttons, hats, Y-inversion, throttle sensitivity); the row for whatever you press on a stick lights up. Changes save as you make them and apply immediately.

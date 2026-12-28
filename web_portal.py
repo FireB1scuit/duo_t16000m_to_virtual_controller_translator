@@ -187,6 +187,8 @@ class Portal:
                 self.nx.remove_controller(self._index)
             except Exception:
                 pass
+        if self.nx is not None:
+            self._refuse([])
 
     def _check_sticks(self):
         ports = list_stick_ports()
@@ -259,6 +261,14 @@ class Portal:
         except Exception as exc:
             print(f"Could not list the paired Switches: {exc}", flush=True)
 
+    def _refuse(self, addresses):
+        from nxbt_fixes import refuse_switches
+
+        try:
+            refuse_switches(addresses)
+        except Exception as exc:
+            print(f"Could not set which Switches to refuse: {exc}", flush=True)
+
     def _stuck_waiting(self, now):
         """True when it's time to call the known Switches again."""
         if self._waiting_since is None:
@@ -298,8 +308,11 @@ class Portal:
             if now < self._retry_at:
                 return
             addresses = None
+            selected = config_store.get_setting("switch_address")
+            # A Switch that was picked is the only known one let in. One this
+            # machine doesn't know yet can always pair.
+            self._refuse([a for a in self.known_switches if a != selected] if selected in self.known_switches else [])
             if wanted == "connect":
-                selected = config_store.get_setting("switch_address")
                 last = config_store.get_setting("switch_last_address")
                 # The one used last goes first: each absent Switch takes seconds to give up on.
                 addresses = [selected] if selected in self.known_switches else sorted(
@@ -459,7 +472,8 @@ class Portal:
                 if address is not None and address not in self.known_switches:
                     raise ValueError("That Switch is not paired with this machine.")
                 config_store.set_setting("switch_address", address)
-                if self.wanted == "connect" and address not in (None, self.link_address):
+                # Also while pairing: it decides which Switches are let in.
+                if self.wanted != "off" and address not in (None, self.link_address):
                     self._restart_link = True
             else:
                 raise ValueError("Unknown action.")
