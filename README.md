@@ -86,7 +86,7 @@ For *Star Wars Episode I: Racer* on the Switch, with the game's **Racing** contr
 | --- | --- | --- |
 | One stick further forward than the other | Left stick left/right | Steer (left engine ahead turns right) |
 | Combined thrust past 25% | ZR held | Accelerate |
-| Both fully forward | Left stick down (plus ZR) | Nose down: charges the boost |
+| Both fully forward | Left thumbstick forward (plus ZR) | Charges the boost |
 | Both pulled back | B | Air brakes |
 | Both leaned left/right | Right stick left/right | Roll |
 
