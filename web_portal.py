@@ -51,6 +51,11 @@ IDENTIFY_SECONDS = 15
 # the mapping configs' 125 Hz keeps the wait for the next read short.
 STICK_POLL_HZ = 500
 IDENTIFY_THRESHOLD = 0.5
+# NXBT tries the known Switches once and from then on only waits for one to
+# call, which a Switch doesn't do by itself: start over this often.
+RECONNECT_SECONDS = 20
+# How long a Switch that did make contact gets to finish connecting.
+HANDSHAKE_SECONDS = 45
 NEUTRAL_STATE = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0, "active_buttons": set()}
 
 BUTTON_KEY = re.compile(r"\d{1,2}")
@@ -141,6 +146,7 @@ class Portal:
         self._index = None
         self._restart_link = False
         self._retry_at = 0.0
+        self._waiting_since = None
         self._last_packet = None
 
     # -- worker -------------------------------------------------------
@@ -155,6 +161,9 @@ class Portal:
             now = time.monotonic()
             if now >= next_check:
                 next_check = now + 0.25
+                if self.nx is not None and not self.nx.is_alive():
+                    # Not recoverable from here: main() exits, systemd restarts.
+                    raise RuntimeError("NXBT's command process stopped")
                 self._check_sticks()
                 try:
                     self._check_link(now)
@@ -241,6 +250,24 @@ class Portal:
             except Exception:
                 pass
 
+    def _refresh_known(self, now):
+        # A failed lookup (a device vanishing halfway, bluetoothd busy) must
+        # not disturb a working link: keep the old list, try again later.
+        self._known_at = now
+        try:
+            self.known_switches = list(self.nx.get_switch_addresses())
+        except Exception as exc:
+            print(f"Could not list the paired Switches: {exc}", flush=True)
+
+    def _stuck_waiting(self, now):
+        """True when it's time to call the known Switches again."""
+        if self._waiting_since is None:
+            self._waiting_since = now
+        waited = now - self._waiting_since
+        if not self.known_switches or waited < RECONNECT_SECONDS:
+            return False
+        return waited >= HANDSHAKE_SECONDS or not self.nx.switch_is_connected()
+
     def _check_link(self, now):
         if self.nx is None:
             return
@@ -252,8 +279,7 @@ class Portal:
         if self._known_at is None or now - self._known_at > 10:
             # Kept fresh even while off, so the page can offer the choice
             # of Switch before connecting.
-            self.known_switches = list(self.nx.get_switch_addresses())
-            self._known_at = now
+            self._refresh_known(now)
         if wanted == "off":
             self._forget_controller()
             self.link_state = "off"
@@ -272,14 +298,20 @@ class Portal:
             addresses = None
             if wanted == "connect":
                 selected = config_store.get_setting("switch_address")
-                addresses = [selected] if selected in self.known_switches else self.known_switches
+                last = config_store.get_setting("switch_last_address")
+                # The one used last goes first: each absent Switch takes seconds to give up on.
+                addresses = [selected] if selected in self.known_switches else sorted(
+                    self.known_switches, key=lambda address: address != last)
             self.link_state = "starting"
+            self._waiting_since = None
             self._index = self.nx.create_controller(nxbt.PRO_CONTROLLER, reconnect_address=addresses or None)
+            self.link_error = None
             return
 
         info = self.nx.state[self._index]
         state = info["state"]
         if state == "crashed":
+            print(f"Switch link crashed:\n{info.get('errors')}", flush=True)
             self.link_error = str(info.get("errors")).strip().splitlines()[-1]
             self._forget_controller()
             self._retry_at = now + 2
@@ -288,7 +320,9 @@ class Portal:
         if state == "connected" and self.link_state != "connected":
             self.link_error = None
             self.link_address = info.get("last_connection")
-            self.known_switches = list(self.nx.get_switch_addresses())
+            self._refresh_known(now)
+            config_store.set_setting("switch_last_address", self.link_address)
+            fix_ownership()
             with self._lock:
                 if self.wanted == "pair":
                     # Paired: from here on this is the Switch to come back to.
@@ -297,6 +331,12 @@ class Portal:
                     config_store.set_setting("switch_autoconnect", True)
                     fix_ownership()
         self.link_state = state
+        if state != "connecting":
+            self._waiting_since = None
+        elif wanted == "connect" and self._stuck_waiting(now):
+            self._forget_controller()
+            self._retry_at = now + 1
+            self.link_state = "starting"
 
     def _send_input(self):
         if self._index is None or self.link_state != "connected":
@@ -569,9 +609,9 @@ def main():
     if use_switch:
         # NXBT forks its worker processes; that has to happen before pygame
         # and any thread exist (see switch_bridge.py).
-        import nxbt
+        from nxbt_fixes import FixedNxbt
 
-        nx = nxbt.Nxbt()
+        nx = FixedNxbt()
         agent = start_pairing_agent()
 
     pygame.init()

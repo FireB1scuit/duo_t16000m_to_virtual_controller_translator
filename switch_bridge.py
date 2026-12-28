@@ -144,8 +144,9 @@ def main():
     # the polling thread exist, or the forked children can deadlock on locks
     # copied mid-use from those threads.
     import nxbt
+    from nxbt_fixes import FixedNxbt
 
-    nx = nxbt.Nxbt()
+    nx = FixedNxbt()
     agent = start_pairing_agent()
 
     pygame.init()

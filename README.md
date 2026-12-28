@@ -187,6 +187,7 @@ python main.py                 # run the translator (Ctrl+C to stop)
 | [gui.py](gui.py) | The Windows app — this is what `build.ps1` packages into the .exe. |
 | [main.py](main.py) | The headless CLI (`--test` / `--debug` / `--recalibrate` / `--config`), built on the same `config_store.py` / `stick_engine.py`. |
 | [switch_bridge.py](switch_bridge.py) | Linux: sends the sticks to a Nintendo Switch over Bluetooth (NXBT). |
+| [nxbt_fixes.py](nxbt_fixes.py) | Linux: works around the NXBT 0.1.4 bugs that made connecting unreliable; both Switch programs use NXBT through it. |
 | [web_portal.py](web_portal.py), [portal.html](portal.html) | Linux: the Switch bridge with a phone-friendly web page for connecting, pairing, left/right USB ports, and editing mappings. |
 | [diagram.py](diagram.py) | Draws the mapping in use as an SVG diagram (sticks → Switch Pro Controller) for the portal. |
 | [hosas-portal.service](hosas-portal.service), [setup_hotspot.sh](setup_hotspot.sh) | Linux: start the portal at boot, and the Wi-Fi hotspot the phone joins to reach it. |
