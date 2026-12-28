@@ -16,6 +16,7 @@ executable (which may be read-only, e.g. under Program Files).
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 DEFAULT_CONFIG_NAME = "Default"
@@ -296,16 +297,23 @@ def _load_state():
     return state if isinstance(state, dict) else {}
 
 
+# The portal reads and writes settings from several threads; reading the file
+# while another thread is halfway writing it would look like "no settings".
+_state_lock = threading.Lock()
+
+
 def get_setting(key, default=None):
     """A value remembered between runs (see set_setting)."""
-    return _load_state().get(key, default)
+    with _state_lock:
+        return _load_state().get(key, default)
 
 
 def set_setting(key, value):
-    state = _load_state()
-    state[key] = value
-    with open(_state_path(), "w") as f:
-        json.dump(state, f)
+    with _state_lock:
+        state = _load_state()
+        state[key] = value
+        with open(_state_path(), "w") as f:
+            json.dump(state, f)
 
 
 def get_last_active_config():

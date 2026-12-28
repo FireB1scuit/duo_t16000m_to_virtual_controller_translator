@@ -51,6 +51,7 @@ IDENTIFY_SECONDS = 15
 # the mapping configs' 125 Hz keeps the wait for the next read short.
 STICK_POLL_HZ = 500
 IDENTIFY_THRESHOLD = 0.5
+MAX_SWITCH_NAME = 40
 # NXBT tries the known Switches once and from then on only waits for one to
 # call, which a Switch doesn't do by itself: start over this often.
 RECONNECT_SECONDS = 20
@@ -120,8 +121,9 @@ class Portal:
     pygame discovery and NXBT calls; the HTTP threads only change what is
     wanted and read back the status."""
 
-    def __init__(self, nx):
+    def __init__(self, nx, agent=None):
         self.nx = nx
+        self.agent = agent  # see switch_bridge.start_pairing_agent
         self.manager = StickManager()
         self._lock = threading.Lock()
         self._running = True
@@ -310,7 +312,10 @@ class Portal:
             addresses = None
             selected = config_store.get_setting("switch_address")
             # A Switch that was picked is the only known one let in. One this
-            # machine doesn't know yet can always pair.
+            # machine doesn't know yet can only pair in pairing mode - or a
+            # device deleted from the list would be back moments later.
+            if self.agent is not None:
+                self.agent.accept_new.value = wanted == "pair" or not self.known_switches
             self._refuse([a for a in self.known_switches if a != selected] if selected in self.known_switches else [])
             if wanted == "connect":
                 last = config_store.get_setting("switch_last_address")
@@ -411,6 +416,7 @@ class Portal:
                 "address": self.link_address,
                 "known": self.known_switches,
                 "selected": config_store.get_setting("switch_address"),
+                "names": config_store.get_setting("switch_names", {}),
             },
             "active_config": self.active_name,
             "configs": config_names(),
@@ -456,6 +462,15 @@ class Portal:
         if self.nx is None:
             raise ValueError("Started with --no-switch: Bluetooth is off.")
         action = data.get("action")
+        if action in ("rename", "forget"):
+            address = data.get("address")
+            if address not in self.known_switches:
+                raise ValueError("That Switch is not paired with this machine.")
+            if action == "rename":
+                self._rename_switch(address, data.get("name"))
+            else:
+                self._forget_switch(address)
+            return
         with self._lock:
             if action in ("connect", "pair"):
                 if action != self.wanted or self.link_state != "connected":
@@ -477,6 +492,41 @@ class Portal:
                     self._restart_link = True
             else:
                 raise ValueError("Unknown action.")
+
+    def _rename_switch(self, address, name):
+        """The name is only used on this page: NXBT finds Switches by their
+        own Bluetooth name, so that one has to stay as it is."""
+        if not isinstance(name, str) or len(name.strip()) > MAX_SWITCH_NAME:
+            raise ValueError(f"A name can be at most {MAX_SWITCH_NAME} characters.")
+        names = dict(config_store.get_setting("switch_names", {}))
+        names.pop(address, None)
+        if name.strip():
+            names[address] = name.strip()
+        config_store.set_setting("switch_names", names)
+
+    def _forget_switch(self, address):
+        from nxbt_fixes import forget_switch
+
+        picked = config_store.get_setting("switch_address") == address
+        if picked or address == self.link_address:
+            # Stop instead of moving on to some other Switch by itself.
+            with self._lock:
+                self.wanted = "off"
+                config_store.set_setting("switch_autoconnect", False)
+            deadline = time.monotonic() + 5
+            while self.link_state != "off" and time.monotonic() < deadline:
+                time.sleep(0.05)  # the worker thread is closing the link
+        try:
+            forget_switch(address)
+        except Exception as exc:
+            raise ValueError(f"Could not delete it: {exc}")
+        if picked:
+            config_store.set_setting("switch_address", None)
+        self._rename_switch(address, "")
+        self.known_switches = [known for known in self.known_switches if known != address]
+        with self._lock:
+            if self.wanted != "off" and self.link_state != "connected":
+                self._restart_link = True  # it may be trying the deleted one right now
 
     def _post_sticks(self, data):
         action = data.get("action")
@@ -631,7 +681,7 @@ def main():
         agent = start_pairing_agent()
 
     pygame.init()
-    portal = Portal(nx)
+    portal = Portal(nx, agent)
     Handler.portal = portal
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True

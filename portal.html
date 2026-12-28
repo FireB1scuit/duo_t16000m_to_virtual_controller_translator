@@ -60,6 +60,17 @@
   .pressed { min-height: 20px; font-size: 13px; color: var(--muted); }
   .sens { font-size: 14px; font-weight: 600; }
 
+  .devices { display: grid; gap: 8px; }
+  .device { display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 6px 8px 6px 12px; }
+  .device.on { border-color: var(--accent); }
+  .device label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+  .device input { width: 20px; height: 20px; flex: none; margin: 0; accent-color: var(--accent); }
+  .device .who { min-width: 0; }
+  .device b { display: block; overflow-wrap: anywhere; line-height: 1.25; }
+  .device small { color: var(--muted); font-size: 12px; }
+  .device small.good { color: var(--good); font-weight: 600; }
+  .device button { min-height: 40px; padding: 0 10px; font-size: 14px; flex: none; }
+
   .tabs { display: flex; gap: 6px; }
   .tabs button { flex: 1; min-height: 40px; }
   .tabs button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -130,10 +141,10 @@
         <button class="primary" id="connect-btn">Connect</button>
         <button id="pair-btn">Pairing mode</button>
       </div>
-      <label class="stack" id="switch-pick">
-        <span class="hint">Reconnect to</span>
-        <select id="switch-select"></select>
-      </label>
+      <div class="stack" id="switch-pick">
+        <span class="hint">Paired devices – pick the one to connect to</span>
+        <div class="devices" id="devices"></div>
+      </div>
     </div>
   </section>
 
@@ -274,6 +285,72 @@ function renderStyle() {
   }
 }
 
+const switchName = (mac) => status.switch.names[mac] || "Nintendo Switch";
+
+function deviceRow(mac, state) {
+  const row = document.createElement("div");
+  row.className = "device" + (state.picked ? " on" : "");
+  const label = document.createElement("label");
+  const radio = document.createElement("input");
+  radio.type = "radio";
+  radio.name = "device";
+  radio.checked = state.picked;
+  radio.onchange = async () => {
+    // On failure the page must not keep showing the new choice.
+    if (!(await act("/api/switch", { action: "select", address: mac }))) $("devices").dataset.key = "";
+  };
+  const who = document.createElement("span");
+  who.className = "who";
+  const name = document.createElement("b");
+  name.textContent = mac ? switchName(mac) : "Any paired device";
+  const detail = document.createElement("small");
+  detail.textContent = mac ? mac : "Whichever answers first";
+  who.append(name, detail);
+  if (state.connected) {
+    const tag = document.createElement("small");
+    tag.className = "good";
+    tag.textContent = " Connected";
+    who.append(tag);
+  }
+  label.append(radio, who);
+  row.append(label);
+  if (!mac) return row;
+
+  const rename = document.createElement("button");
+  rename.textContent = "Rename";
+  rename.onclick = () => {
+    const next = prompt(`Name for ${mac} (empty for the original name):`, status.switch.names[mac] || "");
+    if (next !== null) act("/api/switch", { action: "rename", address: mac, name: next });
+  };
+  const remove = document.createElement("button");
+  remove.className = "danger";
+  remove.textContent = "Delete";
+  remove.onclick = () => {
+    const stops = state.connected || (state.picked && status.switch.wanted !== "off");
+    if (confirm(`Delete "${switchName(mac)}" (${mac})?\n\n` + (stops ? "This disconnects now. " : "")
+      + "To use it again you have to pair it again in pairing mode.")) {
+      act("/api/switch", { action: "forget", address: mac });
+    }
+  };
+  row.append(rename, remove);
+  return row;
+}
+
+function renderDevices() {
+  const sw = status.switch;
+  const list = $("devices");
+  $("switch-pick").style.display = sw.known.length ? "" : "none";
+  const picked = sw.known.includes(sw.selected) ? sw.selected : null;
+  const connected = sw.state === "connected" ? sw.address : null;
+  const key = JSON.stringify([sw.known, picked, sw.names, connected, sw.wanted !== "off"]);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  const rows = sw.known.map((mac) => deviceRow(mac, { picked: mac === picked, connected: mac === connected }));
+  // With a single device there is nothing to choose between.
+  if (sw.known.length > 1 || picked) rows.unshift(deviceRow(null, { picked: !picked }));
+  list.replaceChildren(...rows);
+}
+
 function renderSwitch() {
   const sw = status.switch;
   $("switch-card").style.display = sw.available ? "" : "none";
@@ -286,8 +363,8 @@ function renderSwitch() {
     reconnecting: ["warn", "Reconnecting…", "The Switch has to be on, and not on the Change Grip/Order screen."],
     connecting: ["warn", pairing ? "Pairing mode" : "Waiting for the Switch",
       "On the Switch open Controllers → Change Grip/Order. It pairs by itself from there." +
-      (sw.selected && sw.known.length > 1 ? ` Other paired Switches are refused while ${sw.selected} is picked below.` : "")],
-    connected: ["good", "Connected", sw.address ? `Switch ${sw.address}` : ""],
+      (sw.selected && sw.known.length > 1 ? ` The other paired devices are refused while ${switchName(sw.selected)} is picked below.` : "")],
+    connected: ["good", "Connected", sw.address ? switchName(sw.address) : ""],
   };
   const [dot, text, hint] = views[sw.state] || ["warn", sw.state, ""];
   $("link-dot").className = "dot " + dot;
@@ -300,14 +377,7 @@ function renderSwitch() {
   $("connect-btn").className = on ? "" : "primary";
   $("pair-btn").disabled = pairing && sw.state !== "connected";
 
-  const select = $("switch-select");
-  $("switch-pick").style.display = sw.known.length > 1 ? "" : "none";
-  const wanted = JSON.stringify([sw.known, sw.selected]);
-  if (select.dataset.key !== wanted) {
-    select.dataset.key = wanted;
-    select.replaceChildren(new Option("Any paired Switch", ""), ...sw.known.map((mac) => new Option(mac, mac)));
-    select.value = sw.known.includes(sw.selected) ? sw.selected : "";
-  }
+  renderDevices();
 }
 
 function renderSticks() {
@@ -488,7 +558,6 @@ $("pair-btn").onclick = () => {
   if (status.switch.state === "connected" && !confirm("This drops the current connection to pair again. Continue?")) return;
   act("/api/switch", { action: "pair" });
 };
-$("switch-select").onchange = (event) => act("/api/switch", { action: "select", address: event.target.value || null });
 $("swap-btn").onclick = () => act("/api/sticks", { action: "swap" });
 $("identify-btn").onclick = () => act("/api/sticks", { action: status.identify > 0 ? "cancel" : "identify" });
 $("profile").onchange = (event) => act("/api/active", { name: event.target.value });

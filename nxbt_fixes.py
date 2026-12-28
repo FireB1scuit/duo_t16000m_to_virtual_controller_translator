@@ -41,7 +41,7 @@ from pathlib import Path
 
 import dbus
 import nxbt.nxbt as core
-from nxbt.bluez import DEVICE_INTERFACE, SERVICE_NAME, _run_command
+from nxbt.bluez import ADAPTER_INTERFACE, DEVICE_INTERFACE, SERVICE_NAME, _run_command
 from nxbt.controller.server import ControllerServer
 
 CREATE_TIMEOUT_SECONDS = 40  # longer than D-Bus's own 25 s call timeout
@@ -88,35 +88,56 @@ def toggle_clean_bluez(enable):
 core.toggle_clean_bluez = toggle_clean_bluez
 
 
+def _known_devices(bus):
+    """(D-Bus path, properties) of everything calling itself a Switch."""
+    root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
+    return [
+        (path, ifaces[DEVICE_INTERFACE]) for path, ifaces in root.GetManagedObjects().items()
+        if str(ifaces.get(DEVICE_INTERFACE, {}).get("Alias")).upper() == "NINTENDO SWITCH"
+    ]
+
+
+def _set_blocked(bus, path, blocked):
+    properties = dbus.Interface(bus.get_object(SERVICE_NAME, path), "org.freedesktop.DBus.Properties")
+    properties.Set(DEVICE_INTERFACE, "Blocked", dbus.Boolean(blocked))
+
+
+def forget_switch(address):
+    """Deletes the pairing with a Switch; it has to pair again to come back."""
+    bus = dbus.SystemBus(private=True)
+    try:
+        for path, device in _known_devices(bus):
+            if str(device["Address"]).upper() == address:
+                if device.get("Blocked"):
+                    _set_blocked(bus, path, False)  # or it could never pair again
+                adapter = dbus.Interface(bus.get_object(SERVICE_NAME, device["Adapter"]), ADAPTER_INTERFACE)
+                adapter.RemoveDevice(path)
+    finally:
+        bus.close()
+
+
 def refuse_switches(addresses):
     """Has BlueZ turn away exactly these known Switches and let the others
     in. Other devices can pose as a Switch (controller adapters do) and call
     so eagerly that the real one never gets a turn. Pairings are kept."""
     bus = dbus.SystemBus(private=True)
     try:
-        root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
-        for path, ifaces in root.GetManagedObjects().items():
-            device = ifaces.get(DEVICE_INTERFACE)
-            if device is None or str(device.get("Alias")).upper() != "NINTENDO SWITCH":
-                continue
+        for path, device in _known_devices(bus):
             refuse = str(device["Address"]).upper() in addresses
             if bool(device.get("Blocked")) != refuse:
-                properties = dbus.Interface(bus.get_object(SERVICE_NAME, path), "org.freedesktop.DBus.Properties")
-                properties.Set(DEVICE_INTERFACE, "Blocked", dbus.Boolean(refuse))
+                _set_blocked(bus, path, refuse)
     finally:
         bus.close()
 
 
 def switch_is_connected():
-    """Whether a Switch has a Bluetooth connection to this machine, even if
-    it isn't accepting input yet (still pairing)."""
+    """Whether a paired Switch has a Bluetooth connection to this machine,
+    even if it isn't accepting input yet (still connecting)."""
     bus = dbus.SystemBus(private=True)
     try:
-        root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
-        devices = [ifaces[DEVICE_INTERFACE] for ifaces in root.GetManagedObjects().values() if DEVICE_INTERFACE in ifaces]
+        return any(device.get("Connected") and device.get("Paired") for _path, device in _known_devices(bus))
     finally:
         bus.close()
-    return any(d.get("Connected") and str(d.get("Alias")).upper() == "NINTENDO SWITCH" for d in devices)
 
 
 class FixedControllerServer(ControllerServer):
@@ -218,6 +239,15 @@ class FixedNxbt(core.Nxbt):
         """False once NXBT's command process is gone; only a restart of the
         whole program brings it back."""
         return self.controllers.is_alive()
+
+    def get_switch_addresses(self):
+        """Paired Switches only; NXBT's version also lists ones that merely
+        tried to connect."""
+        bus = dbus.SystemBus(private=True)
+        try:
+            return [str(device["Address"]).upper() for _path, device in _known_devices(bus) if device.get("Paired")]
+        finally:
+            bus.close()
 
     def _command_manager(self, task_queue, state):
         manager = FixedControllerManager(state, self._bluetooth_lock)

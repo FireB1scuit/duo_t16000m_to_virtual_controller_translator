@@ -56,15 +56,26 @@ XBOX_TO_SWITCH = {
 AGENT_PATH = "/hosas/agent"
 
 
-def _run_pairing_agent():
+def _run_pairing_agent(accept_new):
     """The Switch pairs "just works", but BlueZ still wants an agent to
     confirm it - without one every pairing attempt times out. bluetoothd
     forgets its agents whenever it restarts (NXBT restarts it), so this
-    re-registers each time org.bluez gets a new owner."""
+    re-registers each time org.bluez gets a new owner. While accept_new is
+    off, only devices that are already paired may pair (again)."""
     import dbus
     import dbus.mainloop.glib
     import dbus.service
     from gi.repository import GLib
+
+    class Rejected(dbus.DBusException):
+        _dbus_error_name = "org.bluez.Error.Rejected"
+
+    def check(device):
+        if accept_new.value:
+            return
+        properties = dbus.Interface(bus.get_object("org.bluez", device), "org.freedesktop.DBus.Properties")
+        if not properties.Get("org.bluez.Device1", "Paired"):
+            raise Rejected("Not in pairing mode")
 
     class Agent(dbus.service.Object):
         @dbus.service.method("org.bluez.Agent1", in_signature="", out_signature="")
@@ -73,11 +84,11 @@ def _run_pairing_agent():
 
         @dbus.service.method("org.bluez.Agent1", in_signature="o", out_signature="")
         def RequestAuthorization(self, device):
-            pass
+            check(device)
 
         @dbus.service.method("org.bluez.Agent1", in_signature="ou", out_signature="")
         def RequestConfirmation(self, device, passkey):
-            pass
+            check(device)
 
         @dbus.service.method("org.bluez.Agent1", in_signature="os", out_signature="")
         def AuthorizeService(self, device, uuid):
@@ -111,8 +122,11 @@ def _run_pairing_agent():
 def start_pairing_agent():
     """Runs the agent in its own process: its GLib main loop would otherwise
     share NXBT's D-Bus connection across threads, which deadlocks NXBT's
-    blocking BlueZ calls."""
-    process = multiprocessing.Process(target=_run_pairing_agent, daemon=True)
+    blocking BlueZ calls. Set .accept_new.value on the result to choose
+    whether devices that aren't paired yet may pair (at first they may)."""
+    accept_new = multiprocessing.Value("b", True)
+    process = multiprocessing.Process(target=_run_pairing_agent, args=(accept_new,), daemon=True)
+    process.accept_new = accept_new
     process.start()
     return process
 
