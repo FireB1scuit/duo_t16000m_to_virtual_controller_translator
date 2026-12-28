@@ -259,7 +259,7 @@ def compute_single_state(state, config):
 
 # Podracer: how far (0..1) the combined thrust has to go before ZR is held,
 # how far back both engines have to be for the air brakes, and how far
-# forward both have to be to charge the boost.
+# forward one of them has to be to charge the boost.
 PODRACER_THRUST = 0.25
 PODRACER_BRAKE = 0.4
 PODRACER_BOOST_CHARGE = 0.9
@@ -295,7 +295,7 @@ def compute_podracer_state(left_state, right_state, config):
         average of the two throttle-slider sensitivities;
       - their combined thrust (podracer_thrust) holds ZR, and both pulled
         back presses the air brakes (B);
-      - both fully forward also pushes the left thumbstick forward (Switch
+      - either one (nearly) fully forward also pushes the left thumbstick forward (Switch
         Y +100: NXBT's up), which is how the game charges the boost;
       - leaning both sideways rolls (right stick X).
     The up/down inversion settings don't apply: forward is always thrust.
@@ -312,7 +312,7 @@ def compute_podracer_state(left_state, right_state, config):
     right_sensitivity = throttle_sensitivity(right_state, config)
     thrust = podracer_thrust(left, right)
     steer = max(-1.0, min(1.0, left - right)) * (left_sensitivity + right_sensitivity) / 2.0
-    charging = min(left, right) >= PODRACER_BOOST_CHARGE
+    charging = max(left, right) >= PODRACER_BOOST_CHARGE
 
     active_buttons = _active_target_names(left_state, podracer_buttons(config, "left"), config["left_hat"])
     active_buttons |= _active_target_names(right_state, podracer_buttons(config, "right"), config["right_hat"])

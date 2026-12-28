@@ -257,7 +257,7 @@ function renderStyle() {
   $("style-hint").textContent = single()
     ? "Only one stick is plugged in, so it runs single-stick mode; this applies once both are back."
     : podracer()
-      ? "Star Wars Episode I: Racer (Racing controls). Each stick is one engine: push one further forward to steer, both forward to accelerate, both fully forward to charge the boost, both back for air brakes."
+      ? "Star Wars Episode I: Racer (Racing controls). Each stick is one engine: push one further forward to steer, both forward to accelerate, either one fully forward to charge the boost, both back for air brakes."
       : "Left stick and right stick work like a normal controller's two sticks.";
 
   const pod = status.sticks.pod;

@@ -287,7 +287,7 @@ def render(config, config_name, mode, duo_style, ports=(None, None)):
     if podracer:
         pressed_by.setdefault("ZR", []).insert(0, ("both", "Thrust ≥ 25%"))
         pressed_by.setdefault("B", []).insert(0, ("both", "Both pulled back"))
-        sticks = {"L_STICK": ("both", "Steer: left engine − right engine. Pushed up while both are fully forward (charges boost)."),
+        sticks = {"L_STICK": ("both", "Steer: left engine − right engine. Pushed up while either one is fully forward (charges boost)."),
                   "R_STICK": ("both", "Roll: both sticks leaned left or right.")}
     elif mode == config_store.MODE_SINGLE:
         sticks = {"L_STICK": ("left", "Stick tilt.")}
@@ -358,7 +358,7 @@ def render(config, config_name, mode, duo_style, ports=(None, None)):
         svg.add(f'<rect class="card" x="40" y="{box_top}" width="{WIDTH - 80}" height="100" rx="14"/>')
         svg.text(64, box_top + 38, "Podracing: each stick is one engine. Push one further forward than the other to steer; "
                  "forward thrust holds ZR.", "big")
-        svg.text(64, box_top + 72, "Both fully forward also charges the boost (L stick up); then press right stick button 1 to boost. "
+        svg.text(64, box_top + 72, "Either stick fully forward also charges the boost (L stick up); then press right stick button 1 to boost. "
                  "Both pulled back = air brakes. Lean both sideways = roll.", "lbl")
 
     body = "\n".join(svg.parts)
