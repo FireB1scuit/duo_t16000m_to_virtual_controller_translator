@@ -295,8 +295,8 @@ def compute_podracer_state(left_state, right_state, config):
         average of the two throttle-slider sensitivities;
       - their combined thrust (podracer_thrust) holds ZR, and both pulled
         back presses the air brakes (B);
-      - both fully forward also pushes the left stick forward, which is how
-        the game charges the boost;
+      - both fully forward also pushes the left stick down (Switch Y -100),
+        which tips the nose down: that is how the game charges the boost;
       - leaning both sideways rolls (right stick X).
     The up/down inversion settings don't apply: forward is always thrust.
     Same shape as compute_virtual_state(), plus "pod" for display."""
@@ -322,7 +322,7 @@ def compute_podracer_state(left_state, right_state, config):
         active_buttons.add("A")  # the Switch's B: air brakes
 
     return _pull_mapped_triggers({
-        "lx": steer, "ly": 1.0 if charging else 0.0, "rx": lean, "ry": 0.0, "lt": 0.0, "rt": 0.0,
+        "lx": steer, "ly": -1.0 if charging else 0.0, "rx": lean, "ry": 0.0, "lt": 0.0, "rt": 0.0,
         "left_sensitivity": left_sensitivity, "right_sensitivity": right_sensitivity,
         "active_buttons": active_buttons,
         "pod": {"left": left, "right": right, "thrust": thrust, "steer": steer, "charging": charging},
