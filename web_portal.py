@@ -4,9 +4,12 @@ Linux-only: a small web page for running the Switch bridge from a phone.
 Serves portal.html on the local network and does what switch_bridge.py
 does, but controllable while it runs: connect/disconnect the emulated Pro
 Controller, put it in pairing mode, choose which USB port is the left
-stick, switch two sticks between standard and podracing mode, see a
-diagram of the mapping in use, and edit the button mappings. With one stick plugged in it switches
-to single-stick mode by itself, and back when the second one returns.
+stick, switch two sticks between standard, podracing and two-player mode,
+see a diagram of the mapping in use, and edit the button mappings. With one
+stick plugged in it switches to single-stick mode by itself, and back when
+the second one returns. In two-player mode each stick is a controller of its
+own, which connects and pairs separately; the second one needs a second
+Bluetooth adapter (see SwitchLink).
 Everything is saved under ~/.config/HOSAS_Translator/ (the same files the
 GUI uses), so it comes back the way it was left - including reconnecting to
 the Switch on start.
@@ -42,7 +45,7 @@ import pygame
 import config_store
 import diagram
 from stick_engine import StickManager, list_stick_ports, throttle_sensitivity
-from switch_bridge import XBOX_TO_SWITCH, build_packet, start_pairing_agent
+from switch_bridge import XBOX_TO_SWITCH, adapter_number, build_packet, start_pairing_agent
 
 PAGE_PATH = Path(__file__).with_name("portal.html")
 MAX_BODY_BYTES = 64 * 1024
@@ -116,16 +119,334 @@ def fix_ownership():
             pass
 
 
+class SwitchLink:
+    """One emulated Pro Controller and its connection to a Switch. Player 1's
+    is the only one in use, except in two-player mode.
+
+    To a Switch a controller is a Bluetooth address, so each player has an
+    adapter of their own, and with it their own pairings and settings. Each
+    also has a thread of its own for all NXBT calls (the HTTP threads only
+    change what is wanted): starting a controller can take seconds, which
+    must not hold up the other player's input."""
+
+    def __init__(self, player, nx, agent, manager, read_state):
+        self.player = player
+        self.nx = nx
+        self.agent = agent  # see switch_bridge.start_pairing_agent
+        self.manager = manager
+        self.read_state = read_state  # () -> what to send, as a compute_virtual_state() result
+        self.others = []  # the other players' links
+        self._lock = threading.Lock()
+        self._running = True
+        self._thread = None
+
+        # "off", "connect" (reconnect to a known Switch) or "pair"
+        self.wanted = "connect" if nx and self._setting("autoconnect", False) else "off"
+        self.link_state = "off"
+        self.link_error = None
+        self.link_address = None
+        self.adapter = None  # D-Bus path
+        self.known_switches = []
+        self._known_at = None
+        self._index = None
+        self._restart_link = False
+        self._retry_at = 0.0
+        self._waiting_since = None
+        self._last_packet = None
+
+    @property
+    def active(self):
+        return self.player == 1 or self.manager.duo_style == config_store.DUO_TWO_PLAYER
+
+    def _key(self, name):
+        return f"switch_{name}" if self.player == 1 else f"switch{self.player}_{name}"
+
+    def _setting(self, name, default=None):
+        return config_store.get_setting(self._key(name), default)
+
+    def _save_setting(self, name, value):
+        config_store.set_setting(self._key(name), value)
+
+    # -- its own thread -------------------------------------------------
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._running = False
+
+    def shutdown(self):
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+        if self._index is not None:
+            try:
+                self.nx.remove_controller(self._index)
+            except Exception:
+                pass
+        self._refuse([])
+
+    def _run(self):
+        changed = self.manager.watch_changes()
+        next_check = 0.0
+        while self._running:
+            if self.link_state == "connected":
+                # Wake the moment the poll thread sees the sticks change,
+                # rather than sampling its result on a second timer; the
+                # timeout only keeps the check below running while nothing moves.
+                changed.wait(timeout=0.02)
+                changed.clear()
+            else:
+                time.sleep(0.05)
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + 0.25
+                try:
+                    self._check(now)
+                except Exception as exc:
+                    self.link_error = str(exc)
+                    self._forget_controller()
+                    self._retry_at = now + 2
+            try:
+                self._send_input()
+            except Exception as exc:
+                self.link_error = str(exc)
+
+    def _forget_controller(self):
+        index, self._index = self._index, None
+        self._last_packet = None
+        self.link_address = None
+        if index is not None:
+            try:
+                self.nx.remove_controller(index)
+            except Exception:
+                pass
+
+    def _refresh_known(self, now):
+        # A failed lookup (a device vanishing halfway, bluetoothd busy) must
+        # not disturb a working link: keep what we had, try again later.
+        self._known_at = now
+        try:
+            adapters = self.nx.get_available_adapters()
+            adapter = adapters[self.player - 1] if len(adapters) >= self.player else None
+            known = list(self.nx.get_switch_addresses(adapter)) if adapter else []
+        except Exception as exc:
+            print(f"Player {self.player}: could not list the paired Switches: {exc}", flush=True)
+            return
+        self.adapter, self.known_switches = adapter, known
+
+    def _refuse(self, addresses):
+        from nxbt_fixes import refuse_switches
+
+        if self.adapter is None:
+            return
+        try:
+            refuse_switches(addresses, self.adapter)
+        except Exception as exc:
+            print(f"Player {self.player}: could not set which Switches to refuse: {exc}", flush=True)
+
+    def _power_off(self):
+        from nxbt_fixes import power_off
+
+        try:
+            power_off(self.adapter)
+        except Exception as exc:
+            print(f"Player {self.player}: could not turn the Bluetooth adapter off: {exc}", flush=True)
+
+    def _stuck_waiting(self, now):
+        """True when it's time to call the known Switches again."""
+        if self._waiting_since is None:
+            self._waiting_since = now
+        from nxbt_fixes import switch_is_connected  # only on Linux, with Bluetooth in use
+
+        waited = now - self._waiting_since
+        if not self.known_switches or waited < RECONNECT_SECONDS:
+            return False
+        return waited >= HANDSHAKE_SECONDS or not switch_is_connected(self.adapter)
+
+    def _check(self, now):
+        import nxbt
+
+        with self._lock:
+            wanted = self.wanted if self.active else "off"
+            restart, self._restart_link = self._restart_link, False
+        if self.active and (self._known_at is None or now - self._known_at > (10 if self.adapter else 2)):
+            # Kept fresh even while off, so the page can offer the choice
+            # of Switch before connecting.
+            self._refresh_known(now)
+        if wanted == "off":
+            self._forget_controller()
+            if self.player != 1 and self.link_state != "off" and self.adapter:
+                self._power_off()
+            self.link_state = "off"
+            return
+        if self.adapter is None:  # not plugged in (any more)
+            self._forget_controller()
+            self.link_state = "starting"
+            return
+        if restart and self._index is not None:
+            # Let NXBT tear the old controller down before the next one
+            # claims the adapter.
+            self._forget_controller()
+            self._retry_at = now + 1
+            self.link_state = "starting"
+            return
+
+        if self._index is None:
+            if now < self._retry_at:
+                return
+            addresses = None
+            selected = self._setting("address")
+            # A Switch that was picked is the only known one let in. One this
+            # machine doesn't know yet can only pair in pairing mode - or a
+            # device deleted from the list would be back moments later.
+            if self.agent is not None:
+                self.agent.accept_new[adapter_number(self.adapter)] = wanted == "pair" or not self.known_switches
+            self._refuse([a for a in self.known_switches if a != selected] if selected in self.known_switches else [])
+            if wanted == "connect":
+                last = self._setting("last_address")
+                # The one used last goes first: each absent Switch takes seconds to give up on.
+                addresses = [selected] if selected in self.known_switches else sorted(
+                    self.known_switches, key=lambda address: address != last)
+            self.link_state = "starting"
+            self._waiting_since = None
+            self._index = self.nx.create_controller(
+                nxbt.PRO_CONTROLLER, adapter_path=self.adapter, reconnect_address=addresses or None)
+            self.link_error = None
+            return
+
+        info = self.nx.state[self._index]
+        state = info["state"]
+        if state == "crashed":
+            print(f"Player {self.player}: Switch link crashed:\n{info.get('errors')}", flush=True)
+            self.link_error = str(info.get("errors")).strip().splitlines()[-1]
+            self._forget_controller()
+            self._retry_at = now + 2
+            self.link_state = "starting"
+            return
+        if state == "connected" and self.link_state != "connected":
+            self.link_error = None
+            self.link_address = info.get("last_connection")
+            self._refresh_known(now)
+            self._save_setting("last_address", self.link_address)
+            with self._lock:
+                if self.wanted == "pair":
+                    # Paired: from here on this is the Switch to come back to.
+                    self.wanted = "connect"
+                    self._save_setting("address", self.link_address)
+                    self._save_setting("autoconnect", True)
+            fix_ownership()
+        self.link_state = state
+        if state != "connecting":
+            self._waiting_since = None
+        elif wanted == "connect" and self._stuck_waiting(now):
+            self._forget_controller()
+            self._retry_at = now + 1
+            self.link_state = "starting"
+
+    def _send_input(self):
+        if self._index is None or self.link_state != "connected":
+            return
+        packet = build_packet(self.nx, self.read_state())
+        if packet != self._last_packet:
+            self.nx.set_controller_input(self._index, packet)
+            self._last_packet = packet
+
+    # -- called from HTTP threads ---------------------------------------
+    def status(self):
+        return {
+            "available": self.nx is not None,
+            "adapter": self.adapter is not None or self._known_at is None,  # not known yet: don't call it missing
+            "wanted": self.wanted,
+            "state": self.link_state,
+            "error": self.link_error,
+            "address": self.link_address,
+            "known": self.known_switches,
+            "selected": self._setting("address"),
+            "names": config_store.get_setting("switch_names", {}),
+        }
+
+    def post(self, data):
+        if self.nx is None:
+            raise ValueError("Started with --no-switch: Bluetooth is off.")
+        if not self.active:
+            raise ValueError("There is only a second player in two-player mode.")
+        action = data.get("action")
+        if action in ("rename", "forget"):
+            address = data.get("address")
+            if address not in self.known_switches:
+                raise ValueError("That Switch is not paired with this machine.")
+            if action == "rename":
+                self._rename_switch(address, data.get("name"))
+            else:
+                self._forget_switch(address)
+            return
+        with self._lock:
+            if action in ("connect", "pair"):
+                if action != self.wanted or self.link_state != "connected":
+                    self._restart_link = True
+                self.wanted = action
+                self.link_error = None
+                if action == "connect":
+                    self._save_setting("autoconnect", True)
+            elif action == "disconnect":
+                self.wanted = "off"
+                self._save_setting("autoconnect", False)
+            elif action == "select":
+                address = data.get("address") or None
+                if address is not None and address not in self.known_switches:
+                    raise ValueError("That Switch is not paired with this machine.")
+                self._save_setting("address", address)
+                # Also while pairing: it decides which Switches are let in.
+                if self.wanted != "off" and address not in (None, self.link_address):
+                    self._restart_link = True
+            else:
+                raise ValueError("Unknown action.")
+
+    def _rename_switch(self, address, name):
+        """The name is only used on this page: NXBT finds Switches by their
+        own Bluetooth name, so that one has to stay as it is."""
+        if not isinstance(name, str) or len(name.strip()) > MAX_SWITCH_NAME:
+            raise ValueError(f"A name can be at most {MAX_SWITCH_NAME} characters.")
+        names = dict(config_store.get_setting("switch_names", {}))
+        names.pop(address, None)
+        if name.strip():
+            names[address] = name.strip()
+        config_store.set_setting("switch_names", names)
+
+    def _forget_switch(self, address):
+        from nxbt_fixes import forget_switch
+
+        picked = self._setting("address") == address
+        if picked or address == self.link_address:
+            # Stop instead of moving on to some other Switch by itself.
+            with self._lock:
+                self.wanted = "off"
+                self._save_setting("autoconnect", False)
+            deadline = time.monotonic() + 5
+            while self.link_state != "off" and time.monotonic() < deadline:
+                time.sleep(0.05)  # the link's own thread is closing it
+        try:
+            forget_switch(address, self.adapter)
+        except Exception as exc:
+            raise ValueError(f"Could not delete it: {exc}")
+        if picked:
+            self._save_setting("address", None)
+        self.known_switches = [known for known in self.known_switches if known != address]
+        if not any(address in other.known_switches for other in self.others):
+            self._rename_switch(address, "")
+        with self._lock:
+            if self.wanted != "off" and self.link_state != "connected":
+                self._restart_link = True  # it may be trying the deleted one right now
+
+
 class Portal:
-    """Owns the sticks and the Switch link. One worker thread does all the
-    pygame discovery and NXBT calls; the HTTP threads only change what is
-    wanted and read back the status."""
+    """Owns the sticks and each player's Switch link. One worker thread does
+    all the pygame discovery; the HTTP threads only change what is wanted and
+    read back the status."""
 
     def __init__(self, nx, agent=None):
         self.nx = nx
-        self.agent = agent  # see switch_bridge.start_pairing_agent
         self.manager = StickManager()
-        self._lock = threading.Lock()
         self._running = True
 
         self.active_name = config_store.get_last_active_config()
@@ -137,29 +458,23 @@ class Portal:
         self.sticks_message = "Looking for the sticks..."
         self._rescan = False
         self._identify_until = None
+        self._player_2_port = None  # where the right stick was last seen
 
-        # "off", "connect" (reconnect to a known Switch) or "pair"
-        self.wanted = "connect" if nx and config_store.get_setting("switch_autoconnect", False) else "off"
-        self.link_state = "off"
-        self.link_error = None
-        self.link_address = None
-        self.known_switches = []
-        self._known_at = None
-        self._index = None
-        self._restart_link = False
-        self._retry_at = 0.0
-        self._waiting_since = None
-        self._last_packet = None
+        self.links = {
+            player: SwitchLink(player, nx, agent, self.manager, lambda player=player: self._player_state(player))
+            for player in (1, 2)
+        }
+        for link in self.links.values():
+            link.others = [other for other in self.links.values() if other is not link]
 
     # -- worker -------------------------------------------------------
     def run(self):
+        if self.nx is not None:
+            for link in self.links.values():
+                link.start()
         next_check = 0.0
         while self._running:
-            # Wake the moment the poll thread sees the sticks change, rather
-            # than sampling its result on a second timer; the timeout only
-            # keeps the checks below running while nothing moves.
-            self.manager.changed.wait(timeout=0.02)
-            self.manager.changed.clear()
+            time.sleep(0.02)
             now = time.monotonic()
             if now >= next_check:
                 next_check = now + 0.25
@@ -167,30 +482,26 @@ class Portal:
                     # Not recoverable from here: main() exits, systemd restarts.
                     raise RuntimeError("NXBT's command process stopped")
                 self._check_sticks()
-                try:
-                    self._check_link(now)
-                except Exception as exc:
-                    self.link_error = str(exc)
-                    self._forget_controller()
-                    self._retry_at = now + 2
             self._check_identify(now)
-            try:
-                self._send_input()
-            except Exception as exc:
-                self.link_error = str(exc)
 
     def stop(self):
         self._running = False
+        for link in self.links.values():
+            link.stop()
 
     def shutdown(self):
         self.manager.stop_polling()
-        if self._index is not None:
-            try:
-                self.nx.remove_controller(self._index)
-            except Exception:
-                pass
         if self.nx is not None:
-            self._refuse([])
+            for link in self.links.values():
+                link.shutdown()
+
+    def _player_state(self, player):
+        """What a player's controller should be sending right now."""
+        # No input while a stick is being wiggled for identification, and
+        # none from the stale last read after a stick is unplugged.
+        if self.manager.is_connected() and self._identify_until is None:
+            return self.manager.virtual_state(player) or NEUTRAL_STATE
+        return NEUTRAL_STATE
 
     def _check_sticks(self):
         ports = list_stick_ports()
@@ -198,6 +509,8 @@ class Portal:
             if ports == self._stick_ports and not self._rescan:
                 return
             # Unplugged or moved: the pygame handles are dead either way.
+            if self.manager.right is not None:
+                self._player_2_port = self.manager.stick_ports()[1]
             self.manager.stop_polling()
             self.manager.left = self.manager.right = None
             self._identify_until = None
@@ -216,6 +529,9 @@ class Portal:
             # Never block on the wiggle test here: with nothing saved yet,
             # take the ports in order and let the page swap them.
             self.manager.assign(sticks, should_abort=lambda: True)
+            # In two-player mode, unplugging one stick must not hand the
+            # other player's stick that player's controller.
+            self.manager.lone_player = 2 if len(ports) == 1 and ports[0][0] == self._player_2_port else 1
             fix_ownership()
             self.manager.start_polling(poll_hz=STICK_POLL_HZ)
         except Exception as exc:
@@ -225,7 +541,7 @@ class Portal:
         if len(ports) == 2:
             self.sticks_message = "Both sticks connected."
         else:
-            self.sticks_message = "One stick connected - single-stick mode."
+            self.sticks_message = "One stick connected."
 
     def _check_identify(self, now):
         if self._identify_until is None:
@@ -241,135 +557,12 @@ class Portal:
                     self.manager.swap_sticks()
                     fix_ownership()
                 self._identify_until = None
-                self.sticks_message = "Left stick set - that port is saved as left."
+                self.sticks_message = (
+                    "Player 1's stick set - that port is saved."
+                    if self.manager.duo_style == config_store.DUO_TWO_PLAYER
+                    else "Left stick set - that port is saved as left."
+                )
                 return
-
-    def _forget_controller(self):
-        index, self._index = self._index, None
-        self._last_packet = None
-        self.link_address = None
-        if index is not None:
-            try:
-                self.nx.remove_controller(index)
-            except Exception:
-                pass
-
-    def _refresh_known(self, now):
-        # A failed lookup (a device vanishing halfway, bluetoothd busy) must
-        # not disturb a working link: keep the old list, try again later.
-        self._known_at = now
-        try:
-            self.known_switches = list(self.nx.get_switch_addresses())
-        except Exception as exc:
-            print(f"Could not list the paired Switches: {exc}", flush=True)
-
-    def _refuse(self, addresses):
-        from nxbt_fixes import refuse_switches
-
-        try:
-            refuse_switches(addresses)
-        except Exception as exc:
-            print(f"Could not set which Switches to refuse: {exc}", flush=True)
-
-    def _stuck_waiting(self, now):
-        """True when it's time to call the known Switches again."""
-        if self._waiting_since is None:
-            self._waiting_since = now
-        from nxbt_fixes import switch_is_connected  # only on Linux, with Bluetooth in use
-
-        waited = now - self._waiting_since
-        if not self.known_switches or waited < RECONNECT_SECONDS:
-            return False
-        return waited >= HANDSHAKE_SECONDS or not switch_is_connected()
-
-    def _check_link(self, now):
-        if self.nx is None:
-            return
-        import nxbt
-
-        with self._lock:
-            wanted = self.wanted
-            restart, self._restart_link = self._restart_link, False
-        if self._known_at is None or now - self._known_at > 10:
-            # Kept fresh even while off, so the page can offer the choice
-            # of Switch before connecting.
-            self._refresh_known(now)
-        if wanted == "off":
-            self._forget_controller()
-            self.link_state = "off"
-            return
-        if restart and self._index is not None:
-            # Let NXBT tear the old controller down before the next one
-            # claims the adapter.
-            self._forget_controller()
-            self._retry_at = now + 1
-            self.link_state = "starting"
-            return
-
-        if self._index is None:
-            if now < self._retry_at:
-                return
-            addresses = None
-            selected = config_store.get_setting("switch_address")
-            # A Switch that was picked is the only known one let in. One this
-            # machine doesn't know yet can only pair in pairing mode - or a
-            # device deleted from the list would be back moments later.
-            if self.agent is not None:
-                self.agent.accept_new.value = wanted == "pair" or not self.known_switches
-            self._refuse([a for a in self.known_switches if a != selected] if selected in self.known_switches else [])
-            if wanted == "connect":
-                last = config_store.get_setting("switch_last_address")
-                # The one used last goes first: each absent Switch takes seconds to give up on.
-                addresses = [selected] if selected in self.known_switches else sorted(
-                    self.known_switches, key=lambda address: address != last)
-            self.link_state = "starting"
-            self._waiting_since = None
-            self._index = self.nx.create_controller(nxbt.PRO_CONTROLLER, reconnect_address=addresses or None)
-            self.link_error = None
-            return
-
-        info = self.nx.state[self._index]
-        state = info["state"]
-        if state == "crashed":
-            print(f"Switch link crashed:\n{info.get('errors')}", flush=True)
-            self.link_error = str(info.get("errors")).strip().splitlines()[-1]
-            self._forget_controller()
-            self._retry_at = now + 2
-            self.link_state = "starting"
-            return
-        if state == "connected" and self.link_state != "connected":
-            self.link_error = None
-            self.link_address = info.get("last_connection")
-            self._refresh_known(now)
-            config_store.set_setting("switch_last_address", self.link_address)
-            fix_ownership()
-            with self._lock:
-                if self.wanted == "pair":
-                    # Paired: from here on this is the Switch to come back to.
-                    self.wanted = "connect"
-                    config_store.set_setting("switch_address", self.link_address)
-                    config_store.set_setting("switch_autoconnect", True)
-                    fix_ownership()
-        self.link_state = state
-        if state != "connecting":
-            self._waiting_since = None
-        elif wanted == "connect" and self._stuck_waiting(now):
-            self._forget_controller()
-            self._retry_at = now + 1
-            self.link_state = "starting"
-
-    def _send_input(self):
-        if self._index is None or self.link_state != "connected":
-            return
-        vs = NEUTRAL_STATE
-        # No input while a stick is being wiggled for identification, and
-        # none from the stale last read after a stick is unplugged.
-        if self.manager.is_connected() and self._identify_until is None:
-            vs = self.manager.virtual_state() or NEUTRAL_STATE
-        packet = build_packet(self.nx, vs)
-        if packet != self._last_packet:
-            self.nx.set_controller_input(self._index, packet)
-            self._last_packet = packet
 
     # -- called from HTTP threads ---------------------------------------
     def status(self):
@@ -379,6 +572,7 @@ class Portal:
             "message": self.sticks_message,
             # With nothing plugged in there is no mode yet; the page shows the two-stick layout.
             "mode": self.manager.mode if connected else config_store.MODE_DUO,
+            "lone_player": self.manager.lone_player,
         }
         if connected:
             snap = self.manager.get_snapshot()
@@ -408,16 +602,8 @@ class Portal:
         return {
             "sticks": sticks,
             "identify": max(0, round(identify_until - time.monotonic())) if identify_until else 0,
-            "switch": {
-                "available": self.nx is not None,
-                "wanted": self.wanted,
-                "state": self.link_state,
-                "error": self.link_error,
-                "address": self.link_address,
-                "known": self.known_switches,
-                "selected": config_store.get_setting("switch_address"),
-                "names": config_store.get_setting("switch_names", {}),
-            },
+            "switch": self.links[1].status(),
+            "switch2": self.links[2].status() if self.links[2].active else None,
             "active_config": self.active_name,
             "configs": config_names(),
             "duo_style": self.manager.duo_style,
@@ -459,74 +645,10 @@ class Portal:
         return self.status()
 
     def _post_switch(self, data):
-        if self.nx is None:
-            raise ValueError("Started with --no-switch: Bluetooth is off.")
-        action = data.get("action")
-        if action in ("rename", "forget"):
-            address = data.get("address")
-            if address not in self.known_switches:
-                raise ValueError("That Switch is not paired with this machine.")
-            if action == "rename":
-                self._rename_switch(address, data.get("name"))
-            else:
-                self._forget_switch(address)
-            return
-        with self._lock:
-            if action in ("connect", "pair"):
-                if action != self.wanted or self.link_state != "connected":
-                    self._restart_link = True
-                self.wanted = action
-                self.link_error = None
-                if action == "connect":
-                    config_store.set_setting("switch_autoconnect", True)
-            elif action == "disconnect":
-                self.wanted = "off"
-                config_store.set_setting("switch_autoconnect", False)
-            elif action == "select":
-                address = data.get("address") or None
-                if address is not None and address not in self.known_switches:
-                    raise ValueError("That Switch is not paired with this machine.")
-                config_store.set_setting("switch_address", address)
-                # Also while pairing: it decides which Switches are let in.
-                if self.wanted != "off" and address not in (None, self.link_address):
-                    self._restart_link = True
-            else:
-                raise ValueError("Unknown action.")
-
-    def _rename_switch(self, address, name):
-        """The name is only used on this page: NXBT finds Switches by their
-        own Bluetooth name, so that one has to stay as it is."""
-        if not isinstance(name, str) or len(name.strip()) > MAX_SWITCH_NAME:
-            raise ValueError(f"A name can be at most {MAX_SWITCH_NAME} characters.")
-        names = dict(config_store.get_setting("switch_names", {}))
-        names.pop(address, None)
-        if name.strip():
-            names[address] = name.strip()
-        config_store.set_setting("switch_names", names)
-
-    def _forget_switch(self, address):
-        from nxbt_fixes import forget_switch
-
-        picked = config_store.get_setting("switch_address") == address
-        if picked or address == self.link_address:
-            # Stop instead of moving on to some other Switch by itself.
-            with self._lock:
-                self.wanted = "off"
-                config_store.set_setting("switch_autoconnect", False)
-            deadline = time.monotonic() + 5
-            while self.link_state != "off" and time.monotonic() < deadline:
-                time.sleep(0.05)  # the worker thread is closing the link
-        try:
-            forget_switch(address)
-        except Exception as exc:
-            raise ValueError(f"Could not delete it: {exc}")
-        if picked:
-            config_store.set_setting("switch_address", None)
-        self._rename_switch(address, "")
-        self.known_switches = [known for known in self.known_switches if known != address]
-        with self._lock:
-            if self.wanted != "off" and self.link_state != "connected":
-                self._restart_link = True  # it may be trying the deleted one right now
+        player = data.get("player", 1)
+        if player not in (1, 2):
+            raise ValueError("Unknown player.")
+        self.links[player].post(data)
 
     def _post_sticks(self, data):
         action = data.get("action")

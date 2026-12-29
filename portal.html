@@ -112,6 +112,7 @@
       <div class="tabs" id="style-tabs">
         <button data-style="standard">Standard</button>
         <button data-style="podracer">Podracing</button>
+        <button data-style="two_player">2 players</button>
       </div>
       <p class="hint" id="style-hint"></p>
       <div class="pod" id="pod">
@@ -131,19 +132,20 @@
     </div>
   </section>
 
+  <!-- Player 1's; the script adds a copy for player 2. -->
   <section id="switch-card">
     <h2>Nintendo Switch</h2>
     <div class="stack">
-      <div class="state"><span class="dot" id="link-dot"></span><span id="link-text">…</span></div>
-      <p class="hint" id="link-hint"></p>
-      <p class="error" id="link-error"></p>
-      <div class="row">
-        <button class="primary" id="connect-btn">Connect</button>
-        <button id="pair-btn">Pairing mode</button>
+      <div class="state"><span class="dot"></span><span class="link-text">…</span></div>
+      <p class="hint link-hint"></p>
+      <p class="error"></p>
+      <div class="row link-buttons">
+        <button class="connect-btn primary">Connect</button>
+        <button class="pair-btn">Pairing mode</button>
       </div>
-      <div class="stack" id="switch-pick">
+      <div class="stack switch-pick">
         <span class="hint">Paired devices – pick the one to connect to</span>
-        <div class="devices" id="devices"></div>
+        <div class="devices"></div>
       </div>
     </div>
   </section>
@@ -234,7 +236,7 @@ function targetLabel(name) {
 function render(next) {
   status = next;
   renderStyle();
-  renderSwitch();
+  for (const player of [1, 2]) renderSwitch(player);
   renderSticks();
   renderProfiles();
   if (editing && editing.config && shownMode !== editorKey()) buildEditor();
@@ -244,18 +246,23 @@ function render(next) {
 // One stick plugged in: it is the whole controller. The server reports it as
 // "left", and it has its own button and hat mapping.
 const single = () => status.sticks.mode === "single";
-const mapSide = () => (single() ? "single" : side);
 const podracer = () => !single() && status.duo_style === "podracer";
+// Each stick is a controller of its own; both have the single stick's mapping.
+const twoPlayer = () => status.duo_style === "two_player";
+const oneLayout = () => single() || twoPlayer();
+const mapSide = () => (oneLayout() ? "single" : side);
 const editorKey = () => status.sticks.mode + "/" + status.duo_style;
 let diagramVersion = 0;
 
 function renderStyle() {
   for (const tab of document.querySelectorAll("#style-tabs button")) {
     tab.classList.toggle("on", tab.dataset.style === status.duo_style);
-    tab.disabled = single();
   }
   $("style-hint").textContent = single()
-    ? "Only one stick is plugged in, so it runs single-stick mode; this applies once both are back."
+    ? "Only one stick is plugged in, so it runs single-stick mode" +
+      (twoPlayer() ? `, as player ${status.sticks.lone_player}.` : "; this applies once both are back.")
+    : twoPlayer()
+      ? "Each stick is a whole controller by itself, with the same buttons as single-stick mode. Connect and pair each player's below."
     : podracer()
       ? "Star Wars Episode I: Racer (Racing controls). Each stick is one engine: push one further forward to steer, both forward to accelerate, either one fully forward to charge the boost, both back for air brakes."
       : "Left stick and right stick work like a normal controller's two sticks.";
@@ -287,17 +294,34 @@ function renderStyle() {
 
 const switchName = (mac) => status.switch.names[mac] || "Nintendo Switch";
 
-function deviceRow(mac, state) {
+// ---------------------------------------------------------- Switch links --
+const cards = { 1: $("switch-card") };
+cards[2] = cards[1].cloneNode(true);
+cards[2].id = "switch-card-2";
+cards[1].after(cards[2]);
+const linkOf = (player) => (player === 1 ? status.switch : status.switch2);
+const actLink = (player, body) => act("/api/switch", { player, ...body });
+for (const player of [1, 2]) {
+  cards[player].querySelector(".connect-btn").onclick = () =>
+    actLink(player, { action: linkOf(player).wanted === "off" ? "connect" : "disconnect" });
+  cards[player].querySelector(".pair-btn").onclick = () => {
+    if (linkOf(player).state === "connected" && !confirm("This drops the current connection to pair again. Continue?")) return;
+    actLink(player, { action: "pair" });
+  };
+}
+
+function deviceRow(player, mac, state) {
+  const sw = linkOf(player);
   const row = document.createElement("div");
   row.className = "device" + (state.picked ? " on" : "");
   const label = document.createElement("label");
   const radio = document.createElement("input");
   radio.type = "radio";
-  radio.name = "device";
+  radio.name = "device" + player;
   radio.checked = state.picked;
   radio.onchange = async () => {
     // On failure the page must not keep showing the new choice.
-    if (!(await act("/api/switch", { action: "select", address: mac }))) $("devices").dataset.key = "";
+    if (!(await actLink(player, { action: "select", address: mac }))) cards[player].querySelector(".devices").dataset.key = "";
   };
   const who = document.createElement("span");
   who.className = "who";
@@ -319,42 +343,47 @@ function deviceRow(mac, state) {
   const rename = document.createElement("button");
   rename.textContent = "Rename";
   rename.onclick = () => {
-    const next = prompt(`Name for ${mac} (empty for the original name):`, status.switch.names[mac] || "");
-    if (next !== null) act("/api/switch", { action: "rename", address: mac, name: next });
+    const next = prompt(`Name for ${mac} (empty for the original name):`, sw.names[mac] || "");
+    if (next !== null) actLink(player, { action: "rename", address: mac, name: next });
   };
   const remove = document.createElement("button");
   remove.className = "danger";
   remove.textContent = "Delete";
   remove.onclick = () => {
-    const stops = state.connected || (state.picked && status.switch.wanted !== "off");
+    const stops = state.connected || (state.picked && sw.wanted !== "off");
     if (confirm(`Delete "${switchName(mac)}" (${mac})?\n\n` + (stops ? "This disconnects now. " : "")
       + "To use it again you have to pair it again in pairing mode.")) {
-      act("/api/switch", { action: "forget", address: mac });
+      actLink(player, { action: "forget", address: mac });
     }
   };
   row.append(rename, remove);
   return row;
 }
 
-function renderDevices() {
-  const sw = status.switch;
-  const list = $("devices");
-  $("switch-pick").style.display = sw.known.length ? "" : "none";
+function renderDevices(player) {
+  const sw = linkOf(player);
+  const list = cards[player].querySelector(".devices");
+  cards[player].querySelector(".switch-pick").style.display = sw.known.length ? "" : "none";
   const picked = sw.known.includes(sw.selected) ? sw.selected : null;
   const connected = sw.state === "connected" ? sw.address : null;
   const key = JSON.stringify([sw.known, picked, sw.names, connected, sw.wanted !== "off"]);
   if (list.dataset.key === key) return;
   list.dataset.key = key;
-  const rows = sw.known.map((mac) => deviceRow(mac, { picked: mac === picked, connected: mac === connected }));
+  const rows = sw.known.map((mac) => deviceRow(player, mac, { picked: mac === picked, connected: mac === connected }));
   // With a single device there is nothing to choose between.
-  if (sw.known.length > 1 || picked) rows.unshift(deviceRow(null, { picked: !picked }));
+  if (sw.known.length > 1 || picked) rows.unshift(deviceRow(player, null, { picked: !picked }));
   list.replaceChildren(...rows);
 }
 
-function renderSwitch() {
-  const sw = status.switch;
-  $("switch-card").style.display = sw.available ? "" : "none";
-  if (!sw.available) return;
+function renderSwitch(player) {
+  const sw = linkOf(player);
+  const card = cards[player];
+  const part = (selector) => card.querySelector(selector);
+  card.style.display = sw && sw.available ? "" : "none";
+  if (!sw || !sw.available) return;
+  part("h2").textContent = twoPlayer() ? `Player ${player} – Nintendo Switch` : "Nintendo Switch";
+  const missing = sw.adapter === false;
+  part(".link-buttons").style.display = missing ? "none" : "";
   const pairing = sw.wanted === "pair";
   const views = {
     off: ["", "Disconnected", "Connect goes back to a Switch that already knows this controller."],
@@ -366,18 +395,22 @@ function renderSwitch() {
       (sw.selected && sw.known.length > 1 ? ` The other paired devices are refused while ${switchName(sw.selected)} is picked below.` : "")],
     connected: ["good", "Connected", sw.address ? switchName(sw.address) : ""],
   };
-  const [dot, text, hint] = views[sw.state] || ["warn", sw.state, ""];
-  $("link-dot").className = "dot " + dot;
-  $("link-text").textContent = text;
-  $("link-hint").textContent = hint;
-  $("link-error").textContent = sw.state === "connected" || !sw.error ? "" : sw.error;
+  const noAdapter = player === 1
+    ? ["", "No Bluetooth adapter", "This machine has no working Bluetooth adapter."]
+    : ["", "Needs a second Bluetooth adapter",
+      "A Switch tells controllers apart by their Bluetooth adapter, so player 2 needs one too. Plug a USB Bluetooth adapter into this machine; it shows up here by itself."];
+  const [dot, text, hint] = missing ? noAdapter : views[sw.state] || ["warn", sw.state, ""];
+  part(".dot").className = "dot " + dot;
+  part(".link-text").textContent = text;
+  part(".link-hint").textContent = hint;
+  part(".error").textContent = missing || sw.state === "connected" || !sw.error ? "" : sw.error;
 
   const on = sw.wanted !== "off";
-  $("connect-btn").textContent = on ? "Disconnect" : "Connect";
-  $("connect-btn").className = on ? "" : "primary";
-  $("pair-btn").disabled = pairing && sw.state !== "connected";
+  part(".connect-btn").textContent = on ? "Disconnect" : "Connect";
+  part(".connect-btn").classList.toggle("primary", !on);
+  part(".pair-btn").disabled = pairing && sw.state !== "connected";
 
-  renderDevices();
+  renderDevices(player);
 }
 
 function renderSticks() {
@@ -385,7 +418,10 @@ function renderSticks() {
   $("sticks").classList.toggle("single", single());
   $("stick-right").style.display = single() ? "none" : "";
   $("sides-row").style.display = single() ? "none" : "";
-  $("stick-left").querySelector("b").textContent = single() ? "Single stick" : "Left";
+  $("stick-left").querySelector("b").textContent = twoPlayer()
+    ? "Player " + (single() ? sticks.lone_player : 1) : single() ? "Single stick" : "Left";
+  $("stick-right").querySelector("b").textContent = twoPlayer() ? "Player 2" : "Right";
+  $("swap-btn").textContent = twoPlayer() ? "Swap players" : "Swap sides";
   for (const name of ["left", "right"]) {
     const card = $("stick-" + name);
     const stick = sticks[name];
@@ -400,7 +436,7 @@ function renderSticks() {
   }
   const finding = status.identify > 0;
   $("sticks-msg").textContent = finding
-    ? `Move the stick you want as LEFT now… (${status.identify}s)`
+    ? `Move the stick you want as ${twoPlayer() ? "PLAYER 1" : "LEFT"} now… (${status.identify}s)`
     : sticks.message;
   $("swap-btn").disabled = !sticks.connected;
   $("identify-btn").disabled = !sticks.connected;
@@ -483,7 +519,7 @@ function buildEditor() {
   $("saved").textContent = "";
 
   shownMode = editorKey();
-  $("side-tabs").style.display = single() ? "none" : "";
+  $("side-tabs").style.display = oneLayout() ? "none" : "";
   const side = mapSide();
   const map = $("map");
   map.replaceChildren();
@@ -491,14 +527,15 @@ function buildEditor() {
   const fixedTrigger = podracer() ? targetLabel(meta.podracer_buttons[side].trigger) : triggerName;
   const note = document.createElement("p");
   note.className = "hint";
-  note.textContent = (single() ? "Single-stick mode: the stick is the left stick, with its own buttons and hat below. " : "")
+  note.textContent = (twoPlayer() ? "Both players' sticks work like this (the same mapping as single-stick mode): the stick is the left stick, with the buttons and hat below. "
+    : single() ? "Single-stick mode: the stick is the left stick, with its own buttons and hat below. " : "")
     + (podracer() ? "Podracing mode sets the trigger and buttons 1–3 (greyed out); the hat and base buttons follow this mapping. " : "")
     + `The trigger is ${fixedTrigger}. Press something on the stick to see which row it is.`;
   map.append(note);
 
   // The single stick drives the controller's left stick, so that side's setting applies.
   // In Podracing forward is always thrust, so there is nothing to invert.
-  if (!podracer()) map.append(checkRow(single() ? "invert_y_left" : "invert_y_" + side, "Invert up / down"));
+  if (!podracer()) map.append(checkRow(oneLayout() ? "invert_y_left" : "invert_y_" + side, "Invert up / down"));
 
   map.append(heading("Throttle (both sticks)"));
   map.append(checkRow("throttle_sensitivity", "Throttle sets that stick's sensitivity"));
@@ -523,14 +560,12 @@ function buildEditor() {
 }
 
 function highlightPressed() {
-  const stick = status && status.sticks[single() ? "left" : side];
+  // With one layout for both sticks, either one lights up its rows.
+  const sticks = (oneLayout() ? ["left", "right"] : [side]).map((name) => status.sticks[name]).filter(Boolean);
   for (const row of $("map").querySelectorAll("label[data-key]")) {
-    let hot = false;
-    if (stick) {
-      hot = row.dataset.section.endsWith("_hat")
-        ? row.dataset.key === stick.hat.join(",")
-        : stick.buttons.includes(Number(row.dataset.key));
-    }
+    const hot = sticks.some((stick) => row.dataset.section.endsWith("_hat")
+      ? row.dataset.key === stick.hat.join(",")
+      : stick.buttons.includes(Number(row.dataset.key)));
     row.classList.toggle("hot", hot);
   }
 }
@@ -552,12 +587,6 @@ function queueSave() {
 }
 
 // --------------------------------------------------------------- actions --
-$("connect-btn").onclick = () =>
-  act("/api/switch", { action: status.switch.wanted === "off" ? "connect" : "disconnect" });
-$("pair-btn").onclick = () => {
-  if (status.switch.state === "connected" && !confirm("This drops the current connection to pair again. Continue?")) return;
-  act("/api/switch", { action: "pair" });
-};
 $("swap-btn").onclick = () => act("/api/sticks", { action: "swap" });
 $("identify-btn").onclick = () => act("/api/sticks", { action: status.identify > 0 ? "cancel" : "identify" });
 $("profile").onchange = (event) => act("/api/active", { name: event.target.value });

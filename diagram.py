@@ -275,6 +275,9 @@ def owner_class(sides):
 
 def render(config, config_name, mode, duo_style, ports=(None, None)):
     podracer = mode == config_store.MODE_DUO and duo_style == config_store.DUO_PODRACER
+    two_player = mode == config_store.MODE_DUO and duo_style == config_store.DUO_TWO_PLAYER
+    if two_player:
+        mode = config_store.MODE_SINGLE  # the layout of both sticks, so it's drawn once
     inputs = stick_inputs(config, mode, duo_style)
 
     # Who presses which Switch button: {switch key: [(side, input label)]}
@@ -307,14 +310,19 @@ def render(config, config_name, mode, duo_style, ports=(None, None)):
 
     svg = Svg()
     svg.add(f'<rect width="{WIDTH}" height="{height}" style="fill:var(--bg)"/>')
-    style_name = "Podracing" if podracer else ("Single stick" if mode == config_store.MODE_SINGLE else "Standard")
+    if two_player:
+        style_name, legend = "2-player", "each stick is a controller of its own, and both work like this"
+    else:
+        style_name = "Podracing" if podracer else ("Single stick" if mode == config_store.MODE_SINGLE else "Standard")
+        legend = "blue = left stick, orange = right stick, purple = both sticks together"
     svg.text(40, 58, "Sticks → Switch Pro Controller", "title")
-    svg.text(40, 92, f"Mapping “{config_name}”  ·  {style_name} mode  ·  "
-             "blue = left stick, orange = right stick, purple = both sticks together", "sub")
+    svg.text(40, 92, f"Mapping “{config_name}”  ·  {style_name} mode  ·  {legend}", "sub")
 
     # sticks with callouts, and their base buttons below
     top = 150
-    if mode == config_store.MODE_SINGLE:
+    if two_player:
+        layout = [("single", 470, 40, "start", "left", "Each player's stick", None, 40)]
+    elif mode == config_store.MODE_SINGLE:
         layout = [("single", 470, 40, "start", "left", "Single stick", ports[0], 40)]
     else:
         layout = [("left", 470, 40, "start", "left", "Left stick", ports[0], 40),

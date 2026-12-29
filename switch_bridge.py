@@ -18,10 +18,14 @@ First pairing: open Controllers -> Change Grip/Order on the Switch. Later
 runs try to reconnect to the already-paired Switch first.
 With more than one paired
 Switch, --switch picks which one to reconnect to.
+
+Two sticks always make one controller here; the two-player and podracing
+modes are in web_portal.py.
 """
 
 import multiprocessing
 import os
+import re
 import sys
 import time
 
@@ -54,6 +58,12 @@ XBOX_TO_SWITCH = {
 }
 
 AGENT_PATH = "/hosas/agent"
+MAX_ADAPTERS = 16
+
+
+def adapter_number(path):
+    """1 for "/org/bluez/hci1", or for the path of a device on it."""
+    return int(re.match(r"/org/bluez/hci(\d+)", path)[1])
 
 
 def _run_pairing_agent(accept_new):
@@ -61,7 +71,7 @@ def _run_pairing_agent(accept_new):
     confirm it - without one every pairing attempt times out. bluetoothd
     forgets its agents whenever it restarts (NXBT restarts it), so this
     re-registers each time org.bluez gets a new owner. While accept_new is
-    off, only devices that are already paired may pair (again)."""
+    off for an adapter, only devices already paired with it may pair (again)."""
     import dbus
     import dbus.mainloop.glib
     import dbus.service
@@ -71,7 +81,7 @@ def _run_pairing_agent(accept_new):
         _dbus_error_name = "org.bluez.Error.Rejected"
 
     def check(device):
-        if accept_new.value:
+        if accept_new[adapter_number(device)]:
             return
         properties = dbus.Interface(bus.get_object("org.bluez", device), "org.freedesktop.DBus.Properties")
         if not properties.Get("org.bluez.Device1", "Paired"):
@@ -122,9 +132,10 @@ def _run_pairing_agent(accept_new):
 def start_pairing_agent():
     """Runs the agent in its own process: its GLib main loop would otherwise
     share NXBT's D-Bus connection across threads, which deadlocks NXBT's
-    blocking BlueZ calls. Set .accept_new.value on the result to choose
-    whether devices that aren't paired yet may pair (at first they may)."""
-    accept_new = multiprocessing.Value("b", True)
+    blocking BlueZ calls. Set .accept_new[adapter_number(adapter)] on the
+    result to choose whether devices that aren't paired with that adapter yet
+    may pair (at first they may)."""
+    accept_new = multiprocessing.Array("b", [True] * MAX_ADAPTERS)
     process = multiprocessing.Process(target=_run_pairing_agent, args=(accept_new,), daemon=True)
     process.accept_new = accept_new
     process.start()
@@ -177,13 +188,14 @@ def main():
     only_switch = argv[argv.index("--switch") + 1] if "--switch" in argv else None
 
     def connect():
-        known = [only_switch] if only_switch else nx.get_switch_addresses()
+        adapter = next(iter(nx.get_available_adapters()), None)
+        known = [only_switch] if only_switch else nx.get_switch_addresses(adapter)
         print(
             "Waiting for the Switch" + (f" (known: {', '.join(known)})" if known else "")
             + " - if it doesn't connect, open Controllers -> Change Grip/Order.",
             flush=True,
         )
-        return nx.create_controller(nxbt.PRO_CONTROLLER, reconnect_address=known or None)
+        return nx.create_controller(nxbt.PRO_CONTROLLER, adapter_path=adapter, reconnect_address=known or None)
 
     index = connect()
     ticker = Ticker(manager.config["poll_hz"])

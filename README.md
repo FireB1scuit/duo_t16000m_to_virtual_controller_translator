@@ -71,7 +71,7 @@ sudo env HOME=$HOME .venv/bin/python web_portal.py      # then open http://<this
 
 - **Nintendo Switch** — Connect/Disconnect the emulated controller, **Pairing mode** for a Switch that doesn't know it yet (open **Controllers → Change Grip/Order** on the Switch), and the list of paired devices: pick the one to connect to, **Rename** it (only on this page) or **Delete** its pairing. The others are refused while one is picked, which also keeps out controller adapters that pose as a Switch (they show up in the list too, and connect faster than the real one). A device that isn't in the list can only pair in pairing mode.
 - **Sticks** — shows which USB port is Left and which is Right with a live dot per stick. **Swap sides** flips them; **Wiggle to set** makes whichever stick you move the left one. The choice is saved per USB port.
-- **Two-stick mode** (top of the page) — **Standard** or **Podracing**; see [Podracing mode](#podracing-mode). Below it is a diagram of the mapping in use right now, sticks → Switch Pro Controller: tap it to open it full size and pinch to zoom (it's also at `/diagram.svg`).
+- **Two-stick mode** (top of the page) — **Standard**, **Podracing** or **2 players**; see [Podracing mode](#podracing-mode) and [Two-player mode](#two-player-mode). Below it is a diagram of the mapping in use right now, sticks → Switch Pro Controller: tap it to open it full size and pinch to zoom (it's also at `/diagram.svg`).
 - **Button mapping** — pick the active mapping and edit custom ones (buttons, hats, Y-inversion, throttle sensitivity); the row for whatever you press on a stick lights up. Changes save as you make them and apply immediately.
 
 Everything is remembered (same files as the GUI), including whether it was connected — so after a restart it reconnects to the Switch by itself. `--port N` / `--host ADDR` change where it listens; `--no-switch` runs it without root or Bluetooth, for editing mappings only. There is no login: anyone on your network can open the page.
@@ -100,6 +100,21 @@ The trigger and stick-top buttons get a fixed layout (`PODRACER_STICK_BUTTONS` i
 | Right | A (boost) | A (boost) | Y (slide) | ZR (full thrust) |
 
 The mode is remembered between runs. It only applies with two sticks; with one plugged in, single-stick mode is used as before.
+
+##### Two-player mode
+
+With **Two-stick mode** set to **2 players**, each stick is a whole Pro Controller by itself, for two people with one (right-handed) stick each. Both use the active mapping's **Single stick** layout (see [Button mapping](#button-mapping)), exactly as if each were the only stick plugged in; each throttle slider sets its own player's sensitivity.
+
+**It needs a second Bluetooth adapter.** A Switch tells controllers apart by their Bluetooth address, so one adapter can only be one controller. Player 1 uses the built-in adapter, with the pairing it already has; player 2 uses a USB Bluetooth adapter ("dongle") that you add. Until one is plugged in, player 1 works and the portal says what player 2 is missing. It can be plugged in at any time.
+
+The portal then shows a Switch card per player, each with its own **Connect**, **Pairing mode** and paired devices, so they can connect, drop out and pair separately (even with two different Switches). To pair player 2 the first time:
+
+1. Tap **Pairing mode** on player 2's card.
+2. On the Switch, open **Controllers → Change Grip/Order**. That screen disconnects all controllers, so player 1 reconnects there as well.
+
+After that both reconnect by themselves. Which of them the *Switch* calls player 1 depends on the order they connect in; **Change Grip/Order** changes it.
+
+The left stick is player 1; **Swap players** and **Wiggle to set** on the Sticks card change that. If one stick is unplugged, the other one stays with its own player. Leaving the mode disconnects player 2 only. The command-line `switch_bridge.py` doesn't have this mode.
 
 ##### Running headless: turn the desktop off
 
@@ -187,8 +202,8 @@ python main.py                 # run the translator (Ctrl+C to stop)
 | [gui.py](gui.py) | The Windows app — this is what `build.ps1` packages into the .exe. |
 | [main.py](main.py) | The headless CLI (`--test` / `--debug` / `--recalibrate` / `--config`), built on the same `config_store.py` / `stick_engine.py`. |
 | [switch_bridge.py](switch_bridge.py) | Linux: sends the sticks to a Nintendo Switch over Bluetooth (NXBT). |
-| [nxbt_fixes.py](nxbt_fixes.py) | Linux: works around the NXBT 0.1.4 bugs that made connecting unreliable; both Switch programs use NXBT through it. |
-| [web_portal.py](web_portal.py), [portal.html](portal.html) | Linux: the Switch bridge with a phone-friendly web page for connecting, pairing, left/right USB ports, and editing mappings. |
+| [nxbt_fixes.py](nxbt_fixes.py) | Linux: works around the NXBT 0.1.4 bugs that made connecting unreliable, or got in the way of two controllers at once; both Switch programs use NXBT through it. |
+| [web_portal.py](web_portal.py), [portal.html](portal.html) | Linux: the Switch bridge with a phone-friendly web page for connecting, pairing, left/right USB ports, and editing mappings. Has a `SwitchLink` per player. |
 | [diagram.py](diagram.py) | Draws the mapping in use as an SVG diagram (sticks → Switch Pro Controller) for the portal. |
 | [hosas-portal.service](hosas-portal.service), [setup_hotspot.sh](setup_hotspot.sh) | Linux: start the portal at boot, and the Wi-Fi hotspot the phone joins to reach it. |
 | [build.ps1](build.ps1) | Packages `gui.py` into `dist\HOSAS Translator.exe` via PyInstaller. |
@@ -210,7 +225,7 @@ If a rebuild fails with a `PermissionError` on `dist\HOSAS Translator.exe`, it's
 
 The mode follows how many T.16000Ms are plugged in — there is nothing to set:
 
-- **Two sticks (duo mode)** — one per hand: left stick → left stick, right stick → right stick, as in the table below.
+- **Two sticks (duo mode)** — one per hand: left stick → left stick, right stick → right stick, as in the table below. The phone portal can also make them [an engine each](#podracing-mode) or [a controller each](#two-player-mode).
 - **One stick (single-stick mode)** — that stick is the whole controller. The stick itself is the controller's left stick (with the left stick's up/down inversion setting), the trigger is RT, and the buttons and hat have their own mapping (the **Single stick** column below), which starts out as the right stick's with the three stick-top buttons changed so one hand reaches both triggers. There is no right stick or LB in this mode unless you map them in a custom mapping.
 
 The phone portal switches by itself when a stick is unplugged or plugged back in. The GUI and the command-line tools decide when they connect, so use **Connect / Refresh** (or restart them) after changing the number of sticks. Which USB port counts as left is only asked for, and only saved, with two sticks.

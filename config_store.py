@@ -160,9 +160,13 @@ MODE_SINGLE = "single"
 #   - "podracer": for Star Wars Episode I: Racer on the Switch. Each stick's
 #     forward/back is one engine, and the two together steer and throttle
 #     (see stick_engine.compute_podracer_state).
+#   - "two_player": each stick is a whole controller of its own, laid out like
+#     single-stick mode. The left stick is player 1, the right one player 2.
+#     Only the phone portal does this (it has a Switch link per player).
 DUO_STANDARD = "standard"
 DUO_PODRACER = "podracer"
-DUO_STYLES = (DUO_STANDARD, DUO_PODRACER)
+DUO_TWO_PLAYER = "two_player"
+DUO_STYLES = (DUO_STANDARD, DUO_PODRACER, DUO_TWO_PLAYER)
 
 # Podracer: the trigger and stick-top buttons of each stick, replacing the
 # mapping's for those buttons (the hat and base buttons keep the mapping's).

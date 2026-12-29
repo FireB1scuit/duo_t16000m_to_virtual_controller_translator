@@ -338,7 +338,9 @@ def compute_virtual_state(left_state, right_state, config, duo_style=config_stor
 
     right_state None means single-stick mode, with left_state as the one
     stick (see compute_single_state); with two sticks, duo_style picks
-    between the standard layout and podracer mode (compute_podracer_state)."""
+    between the standard layout and podracer mode (compute_podracer_state).
+    Two-player mode is not one controller but two: StickManager.virtual_state
+    takes care of that."""
     if right_state is None:
         return compute_single_state(left_state, config)
     if duo_style == config_store.DUO_PODRACER:
@@ -458,13 +460,12 @@ class StickManager:
         self._gamepad_lock = threading.Lock()
         self.gamepad_active = False
         self.last_error = None
-        # Set by the poll thread whenever a read differs from the one before,
-        # so a consumer can wait on it and react right away instead of
-        # sampling on a timer of its own.
-        self.changed = threading.Event()
+        self._change_events = []
         self._poll_hz = None
-        # How two sticks drive the pad: config_store.DUO_STANDARD or DUO_PODRACER.
+        # How two sticks drive the pad: one of config_store.DUO_STYLES.
         self.duo_style = config_store.DUO_STANDARD
+        # Two-player mode with one of the sticks unplugged: whose is the one left.
+        self.lone_player = 1
 
     # -- connection -------------------------------------------------
     def find_sticks(self):
@@ -519,6 +520,15 @@ class StickManager:
                 self._gamepad.set_config(config)
 
     # -- polling ------------------------------------------------------
+    def watch_changes(self):
+        """A new Event that the poll thread sets whenever a read differs from
+        the one before, so a consumer can wait on it and react right away
+        instead of sampling on a timer of its own. One per consumer, as each
+        clears its own."""
+        event = threading.Event()
+        self._change_events.append(event)
+        return event
+
     def start_polling(self, poll_hz=None):
         """poll_hz overrides the config's rate for this run."""
         if self._running:
@@ -558,7 +568,8 @@ class StickManager:
                     }
                 if (left_raw, right_raw) != last_raw:
                     last_raw = (left_raw, right_raw)
-                    self.changed.set()
+                    for event in self._change_events:
+                        event.set()
                 with self._gamepad_lock:
                     if self.gamepad_active and self._gamepad is not None:
                         self._gamepad.update(compute_virtual_state(left_raw, right_raw, self.config, self.duo_style))
@@ -570,13 +581,23 @@ class StickManager:
         with self._lock:
             return dict(self._state)
 
-    def virtual_state(self):
+    def virtual_state(self, player=1):
         """The last read mapped through the config (see
-        compute_virtual_state), or None while nothing has been read yet."""
+        compute_virtual_state), or None while nothing has been read yet.
+
+        There is only a player 2 in two-player mode, where each stick by
+        itself is that player's whole controller; None if it's unplugged."""
         snap = self.get_snapshot()
-        if snap["left"] is None:
+        left, right = snap["left"], snap["right"]
+        if self.duo_style == config_store.DUO_TWO_PLAYER:
+            if right is None:
+                own = left if player == self.lone_player else None
+            else:
+                own = left if player == 1 else right
+            return compute_single_state(own, self.config) if own is not None else None
+        if left is None or player != 1:
             return None
-        return compute_virtual_state(snap["left"], snap["right"], self.config, self.duo_style)
+        return compute_virtual_state(left, right, self.config, self.duo_style)
 
     # -- virtual controller -------------------------------------------
     def start_gamepad(self):

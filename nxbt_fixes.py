@@ -24,24 +24,43 @@ What goes wrong in NXBT, and what is done about it here:
   only makes sense when pairing.
 - The machine stopped being discoverable after 3 minutes of pairing mode.
 
+And what got in the way of two controllers at once (two-player mode), which
+takes a Bluetooth adapter each - a Switch tells controllers apart by address:
+
+- Reconnecting went out over whichever adapter the kernel picked, not the
+  controller's own.
+- While one controller waited for its Switch, the other could not even start.
+- The controllers' Bluetooth service record belonged to whichever controller
+  was started first, and disappeared along with it. Here it belongs to the
+  command process, which outlives them all.
+- Which adapter came first could change between boots. Pairings are per
+  adapter, so that would have swapped or lost them.
+
 And one BlueZ default: a Switch pairs anew each time it is on the Change
 Grip/Order screen, and BlueZ refuses that from a device it still has an
 older pairing with. While NXBT runs, bluetoothd gets a config that asks the
 pairing agent (switch_bridge.start_pairing_agent) instead.
 """
 
+import fcntl
 import multiprocessing
+import os
 import queue
 import re
 import signal
+import socket
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
 
 import dbus
 import nxbt.nxbt as core
-from nxbt.bluez import ADAPTER_INTERFACE, DEVICE_INTERFACE, SERVICE_NAME, _run_command
+from nxbt.bluez import (
+    ADAPTER_INTERFACE, BLUEZ_OBJECT_PATH, DEVICE_INTERFACE, PROFILEMANAGER_INTERFACE, SERVICE_NAME, _run_command,
+)
+from nxbt.controller.controller import Controller
 from nxbt.controller.server import ControllerServer
 
 CREATE_TIMEOUT_SECONDS = 40  # longer than D-Bus's own 25 s call timeout
@@ -88,13 +107,24 @@ def toggle_clean_bluez(enable):
 core.toggle_clean_bluez = toggle_clean_bluez
 
 
-def _known_devices(bus):
-    """(D-Bus path, properties) of everything calling itself a Switch."""
+def _bluez_objects(bus):
     root = dbus.Interface(bus.get_object(SERVICE_NAME, "/"), "org.freedesktop.DBus.ObjectManager")
+    return root.GetManagedObjects().items()
+
+
+# Adapters are given by D-Bus path ("/org/bluez/hci0") everywhere below. Each
+# has pairings of its own: a Switch paired with two of them is two devices.
+def _known_devices(bus, adapter):
+    """(D-Bus path, properties) of everything on an adapter calling itself a Switch."""
     return [
-        (path, ifaces[DEVICE_INTERFACE]) for path, ifaces in root.GetManagedObjects().items()
+        (path, ifaces[DEVICE_INTERFACE]) for path, ifaces in _bluez_objects(bus)
         if str(ifaces.get(DEVICE_INTERFACE, {}).get("Alias")).upper() == "NINTENDO SWITCH"
+        and str(ifaces[DEVICE_INTERFACE]["Adapter"]) == adapter
     ]
+
+
+def _is_usb(adapter):
+    return "/usb" in os.path.realpath("/sys/class/bluetooth/" + adapter.rsplit("/", 1)[-1])
 
 
 def _set_blocked(bus, path, blocked):
@@ -102,27 +132,37 @@ def _set_blocked(bus, path, blocked):
     properties.Set(DEVICE_INTERFACE, "Blocked", dbus.Boolean(blocked))
 
 
-def forget_switch(address):
-    """Deletes the pairing with a Switch; it has to pair again to come back."""
+def power_off(adapter):
+    """Turns an adapter off until the next controller on it is created. An
+    idle one can still look like a controller to a Switch that is pairing."""
     bus = dbus.SystemBus(private=True)
     try:
-        for path, device in _known_devices(bus):
-            if str(device["Address"]).upper() == address:
-                if device.get("Blocked"):
-                    _set_blocked(bus, path, False)  # or it could never pair again
-                adapter = dbus.Interface(bus.get_object(SERVICE_NAME, device["Adapter"]), ADAPTER_INTERFACE)
-                adapter.RemoveDevice(path)
+        properties = dbus.Interface(bus.get_object(SERVICE_NAME, adapter), "org.freedesktop.DBus.Properties")
+        properties.Set(ADAPTER_INTERFACE, "Powered", dbus.Boolean(False))
     finally:
         bus.close()
 
 
-def refuse_switches(addresses):
+def forget_switch(address, adapter):
+    """Deletes the pairing with a Switch; it has to pair again to come back."""
+    bus = dbus.SystemBus(private=True)
+    try:
+        for path, device in _known_devices(bus, adapter):
+            if str(device["Address"]).upper() == address:
+                if device.get("Blocked"):
+                    _set_blocked(bus, path, False)  # or it could never pair again
+                dbus.Interface(bus.get_object(SERVICE_NAME, adapter), ADAPTER_INTERFACE).RemoveDevice(path)
+    finally:
+        bus.close()
+
+
+def refuse_switches(addresses, adapter):
     """Has BlueZ turn away exactly these known Switches and let the others
     in. Other devices can pose as a Switch (controller adapters do) and call
     so eagerly that the real one never gets a turn. Pairings are kept."""
     bus = dbus.SystemBus(private=True)
     try:
-        for path, device in _known_devices(bus):
+        for path, device in _known_devices(bus, adapter):
             refuse = str(device["Address"]).upper() in addresses
             if bool(device.get("Blocked")) != refuse:
                 _set_blocked(bus, path, refuse)
@@ -130,12 +170,12 @@ def refuse_switches(addresses):
         bus.close()
 
 
-def switch_is_connected():
-    """Whether a paired Switch has a Bluetooth connection to this machine,
+def switch_is_connected(adapter):
+    """Whether a paired Switch has a Bluetooth connection to this adapter,
     even if it isn't accepting input yet (still connecting)."""
     bus = dbus.SystemBus(private=True)
     try:
-        return any(device.get("Connected") and device.get("Paired") for _path, device in _known_devices(bus))
+        return any(device.get("Connected") and device.get("Paired") for _path, device in _known_devices(bus, adapter))
     finally:
         bus.close()
 
@@ -143,6 +183,12 @@ def switch_is_connected():
 class FixedControllerServer(ControllerServer):
     _peer = None
     _pairing = True
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        # The watchdog below may only judge (and unpair) this adapter's devices.
+        find_connected, own = self.bt.find_connected_devices, self.bt.device_path + "/"
+        self.bt.find_connected_devices = lambda **options: [p for p in find_connected(**options) if p.startswith(own)]
 
     def run(self, reconnect_address=None):
         self._pairing = not reconnect_address
@@ -158,16 +204,37 @@ class FixedControllerServer(ControllerServer):
         if isinstance(reconnect_address, str):
             if self._peer and reconnect_address.upper() == self.bt.address:
                 reconnect_address = self._peer
-            return super().reconnect(reconnect_address)
+            return self._call(reconnect_address)
         for address in reconnect_address:
             try:
-                return super().reconnect(address)
+                return self._call(address)
             except OSError:
                 # A Switch that is calling us (Change Grip/Order screen) can't
                 # get through until connect() listens: don't keep it waiting.
-                if switch_is_connected():
+                if switch_is_connected(self.bt.device_path):
                     break
         raise OSError("None of the known Switches answered", reconnect_address)
+
+    def _call(self, address):
+        """NXBT's reconnect(), but from this controller's own adapter."""
+        self.state["state"] = "reconnecting"
+        sockets = []
+        try:
+            for port in (17, 19):  # HID control, HID interrupt
+                sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
+                sockets.append(sock)
+                sock.bind((self.bt.address, 0))
+                sock.connect((address, port))
+            ctrl, itr = sockets
+            fcntl.fcntl(itr, fcntl.F_SETFL, os.O_NONBLOCK)
+            # An empty input report prompts the Switch to reply.
+            self.protocol.process_commands(None)
+            itr.sendall(self.protocol.get_report())
+        except OSError:
+            for sock in sockets:
+                sock.close()
+            raise
+        return itr, ctrl
 
     def connection_reset_watchdog(self):
         if self._pairing:
@@ -211,9 +278,11 @@ class FixedControllerManager(core._ControllerManager):
         process = multiprocessing.Process(target=_run_controller, daemon=True, args=(state, reconnect_address, {
             "controller_type": controller_type,
             "adapter_path": adapter_path,
-            # Its own lock: one shared between controllers would stay locked
-            # forever when a controller is ended while connecting. Only one
-            # controller exists at a time here, so nothing else needs it.
+            # Its own lock: NXBT holds it for as long as the controller waits
+            # for its Switch, so sharing one would keep the other player's
+            # from starting - forever, if this one is ended meanwhile.
+            # FixedNxbt.create_controller sees to it that they don't set up
+            # at the same time, which is what the lock is for.
             "lock": multiprocessing.Lock(),
             "task_queue": controller_queue,
             "colour_body": colour_body,
@@ -234,24 +303,62 @@ class FixedControllerManager(core._ControllerManager):
         self.state.pop(index, None)
 
 
+def _register_service_record():
+    """Registers the record that makes this machine a controller (the one
+    NXBT's controllers would register) on all adapters. It lasts as long as
+    the returned connection is open."""
+    bus = dbus.SystemBus(private=True)
+    manager = dbus.Interface(bus.get_object(SERVICE_NAME, BLUEZ_OBJECT_PATH), PROFILEMANAGER_INTERFACE)
+    manager.RegisterProfile(Controller.SDP_RECORD_PATH, Controller.SDP_UUID, {
+        "ServiceRecord": (Path(core.__file__).parent / "controller" / "sdp" / "switch-controller.xml").read_text(),
+        "Role": "server",
+        "RequireAuthentication": False,
+        "RequireAuthorization": False,
+        "AutoConnect": True,
+    })
+    return bus
+
+
 class FixedNxbt(core.Nxbt):
+    _setup_lock = threading.Lock()
+
     def is_alive(self):
         """False once NXBT's command process is gone; only a restart of the
         whole program brings it back."""
         return self.controllers.is_alive()
 
-    def get_switch_addresses(self):
-        """Paired Switches only; NXBT's version also lists ones that merely
-        tried to connect."""
+    def get_available_adapters(self):
+        """All adapters, always in the same order: built-in ones first, then
+        by address. (The numbers in hci0, hci1 can change between boots.)"""
         bus = dbus.SystemBus(private=True)
         try:
-            return [str(device["Address"]).upper() for _path, device in _known_devices(bus) if device.get("Paired")]
+            found = [
+                (_is_usb(path), str(ifaces[ADAPTER_INTERFACE]["Address"]), str(path))
+                for path, ifaces in _bluez_objects(bus) if ADAPTER_INTERFACE in ifaces
+            ]
+            return [path for _usb, _address, path in sorted(found)]
+        finally:
+            bus.close()
+
+    def get_switch_addresses(self, adapter):
+        """Switches paired with an adapter; NXBT's version also lists ones
+        that merely tried to connect."""
+        bus = dbus.SystemBus(private=True)
+        try:
+            return [
+                str(device["Address"]).upper() for _path, device in _known_devices(bus, adapter) if device.get("Paired")
+            ]
         finally:
             bus.close()
 
     def _command_manager(self, task_queue, state):
         manager = FixedControllerManager(state, self._bluetooth_lock)
         signal.signal(signal.SIGTERM, lambda _signum, _frame: sys.exit(0))
+        try:
+            service_record = _register_service_record()  # noqa: F841 - lasts while this is referenced
+        except dbus.DBusException as exc:
+            # Not fatal: the first controller then registers it, as in plain NXBT.
+            print(f"Could not register the controller service record: {exc}", flush=True)
         commands = {
             core.NxbtCommands.CREATE_CONTROLLER: manager.create_controller,
             core.NxbtCommands.INPUT_MACRO: manager.input_macro,
@@ -275,6 +382,11 @@ class FixedNxbt(core.Nxbt):
 
     def create_controller(self, controller_type, adapter_path=None, colour_body=None,
                           colour_buttons=None, reconnect_address=None):
+        with self._setup_lock:  # one at a time, or they could overload Bluetooth
+            return self._create_controller(
+                controller_type, adapter_path, colour_body, colour_buttons, reconnect_address)
+
+    def _create_controller(self, controller_type, adapter_path, colour_body, colour_buttons, reconnect_address):
         if adapter_path is None:
             free = [path for path in self.get_available_adapters() if path not in self._adapters_in_use]
             if not free:
