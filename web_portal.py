@@ -224,15 +224,15 @@ class SwitchLink:
     def _refresh_known(self, now):
         # A failed lookup (a device vanishing halfway, bluetoothd busy) must
         # not disturb a working link: keep what we had, try again later.
-        self._known_at = now
         try:
             adapters = self.nx.get_available_adapters()
             adapter = adapters[self.player - 1] if len(adapters) >= self.player else None
             known = list(self.nx.get_switch_addresses(adapter)) if adapter else []
         except Exception as exc:
             print(f"Player {self.player}: could not list the paired Switches: {exc}", flush=True)
-            return
-        self.adapter, self.known_switches = adapter, known
+        else:
+            self.adapter, self.known_switches = adapter, known
+        self._known_at = now  # last: until then status() doesn't call the adapter missing
 
     def _refuse(self, addresses):
         from nxbt_fixes import refuse_switches
