@@ -105,14 +105,19 @@ The mode is remembered between runs. It only applies with two sticks; with one p
 
 With **Two-stick mode** set to **2 players**, each stick is a whole Pro Controller by itself, for two people with one (right-handed) stick each. Both use the active mapping's **Single stick** layout (see [Button mapping](#button-mapping)), exactly as if each were the only stick plugged in; each throttle slider sets its own player's sensitivity.
 
-**It needs a second Bluetooth adapter.** A Switch tells controllers apart by their Bluetooth address, so one adapter can only be one controller. Player 1 uses the built-in adapter, with the pairing it already has; player 2 uses a USB Bluetooth adapter ("dongle") that you add. Until one is plugged in, player 1 works and the portal says what player 2 is missing. It can be plugged in at any time.
+A Switch tells controllers apart by their Bluetooth address, and this machine has one. So player 1 connects to the Switch as always, and player 2 takes one of two ways:
 
-The portal then shows a Switch card per player, each with its own **Connect**, **Pairing mode** and paired devices, so they can connect, drop out and pair separately (even with two different Switches). To pair player 2 the first time:
+- **Through a controller adapter plugged into the Switch**, such as a [GuliKit Hyperlink 2](GuliKit%20Hyperlink%202.md). This machine's one Bluetooth adapter then holds both connections: player 1's to the Switch, player 2's to the controller adapter. This is what the portal does by default.
+- **Directly, with a second Bluetooth adapter** (a USB one) in this machine. If one is plugged in, player 2 uses that, and has to pair on it.
 
-1. Tap **Pairing mode** on player 2's card.
-2. On the Switch, open **Controllers → Change Grip/Order**. That screen disconnects all controllers, so player 1 reconnects there as well.
+The portal shows a card per player, each with its own **Connect**, **Pairing mode** and paired devices. To pair player 2 the first time:
 
-After that both reconnect by themselves. Which of them the *Switch* calls player 1 depends on the order they connect in; **Change Grip/Order** changes it.
+- *Controller adapter:* tap **Pairing mode** on player 2's card, then put the adapter in the Switch in pairing mode (or unplug it and plug it back in). Stay out of **Change Grip/Order** on the Switch, which would disconnect player 1.
+- *Second Bluetooth adapter:* tap **Pairing mode** on player 2's card and open **Controllers → Change Grip/Order** on the Switch. That screen disconnects all controllers, so player 1 reconnects there as well.
+
+After that both reconnect by themselves. On a shared Bluetooth adapter each paired device belongs to the player who paired it; to give it to the other one, delete it from the first one's list. While one player is pairing, the other one can't reconnect if they happen to be disconnected.
+
+Which of them the *Switch* calls player 1 depends on the order they connect in; **Change Grip/Order** changes it.
 
 The left stick is player 1; **Swap players** and **Wiggle to set** on the Sticks card change that. If one stick is unplugged, the other one stays with its own player. Leaving the mode disconnects player 2 only. The command-line `switch_bridge.py` doesn't have this mode.
 

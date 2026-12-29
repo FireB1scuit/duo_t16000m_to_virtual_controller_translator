@@ -139,7 +139,7 @@
       <div class="state"><span class="dot"></span><span class="link-text">…</span></div>
       <p class="hint link-hint"></p>
       <p class="error"></p>
-      <div class="row link-buttons">
+      <div class="row">
         <button class="connect-btn primary">Connect</button>
         <button class="pair-btn">Pairing mode</button>
       </div>
@@ -292,7 +292,10 @@ function renderStyle() {
   }
 }
 
-const switchName = (mac) => status.switch.names[mac] || "Nintendo Switch";
+// Player 2 without a Bluetooth adapter of their own goes through a controller
+// adapter plugged into the Switch, which poses as a Switch itself.
+const viaDongle = (player) => player === 2 && linkOf(2).shared;
+const switchName = (mac, player) => status.switch.names[mac] || (viaDongle(player) ? "Controller adapter" : "Nintendo Switch");
 
 // ---------------------------------------------------------- Switch links --
 const cards = { 1: $("switch-card") };
@@ -326,7 +329,7 @@ function deviceRow(player, mac, state) {
   const who = document.createElement("span");
   who.className = "who";
   const name = document.createElement("b");
-  name.textContent = mac ? switchName(mac) : "Any paired device";
+  name.textContent = mac ? switchName(mac, player) : "Any paired device";
   const detail = document.createElement("small");
   detail.textContent = mac ? mac : "Whichever answers first";
   who.append(name, detail);
@@ -351,7 +354,7 @@ function deviceRow(player, mac, state) {
   remove.textContent = "Delete";
   remove.onclick = () => {
     const stops = state.connected || (state.picked && sw.wanted !== "off");
-    if (confirm(`Delete "${switchName(mac)}" (${mac})?\n\n` + (stops ? "This disconnects now. " : "")
+    if (confirm(`Delete "${switchName(mac, player)}" (${mac})?\n\n` + (stops ? "This disconnects now. " : "")
       + "To use it again you have to pair it again in pairing mode.")) {
       actLink(player, { action: "forget", address: mac });
     }
@@ -366,7 +369,7 @@ function renderDevices(player) {
   cards[player].querySelector(".switch-pick").style.display = sw.known.length ? "" : "none";
   const picked = sw.known.includes(sw.selected) ? sw.selected : null;
   const connected = sw.state === "connected" ? sw.address : null;
-  const key = JSON.stringify([sw.known, picked, sw.names, connected, sw.wanted !== "off"]);
+  const key = JSON.stringify([sw.shared, sw.known, picked, sw.names, connected, sw.wanted !== "off"]);
   if (list.dataset.key === key) return;
   list.dataset.key = key;
   const rows = sw.known.map((mac) => deviceRow(player, mac, { picked: mac === picked, connected: mac === connected }));
@@ -381,25 +384,28 @@ function renderSwitch(player) {
   const part = (selector) => card.querySelector(selector);
   card.style.display = sw && sw.available ? "" : "none";
   if (!sw || !sw.available) return;
-  part("h2").textContent = twoPlayer() ? `Player ${player} – Nintendo Switch` : "Nintendo Switch";
+  part("h2").textContent = !twoPlayer() ? "Nintendo Switch" : `Player ${player} – ` + (viaDongle(player) ? "adapter in the Switch" : "Nintendo Switch");
   const missing = sw.adapter === false;
-  part(".link-buttons").style.display = missing ? "none" : "";
   const pairing = sw.wanted === "pair";
+  const dongle = viaDongle(player);
   const views = {
-    off: ["", "Disconnected", "Connect goes back to a Switch that already knows this controller."],
+    off: ["", "Disconnected", !dongle ? "Connect goes back to a Switch that already knows this controller."
+      : sw.known.length ? "Connect goes back to the adapter in the Switch that already knows this controller."
+        : "Player 2 plays through a controller adapter plugged into the Switch, such as a GuliKit Hyperlink 2. The first time, tap Pairing mode."],
+    unpaired: ["warn", "Nothing to connect to", "Tap Pairing mode, or plug player 2's USB Bluetooth adapter back into this machine if it had one."],
+    paused: ["warn", "Waiting", `Player ${3 - player} is pairing. This goes on by itself after that, or when you stop pairing there.`],
     starting: ["warn", "Starting Bluetooth…", ""],
     initializing: ["warn", "Starting Bluetooth…", ""],
-    reconnecting: ["warn", "Reconnecting…", "The Switch has to be on, and not on the Change Grip/Order screen."],
-    connecting: ["warn", pairing ? "Pairing mode" : "Waiting for the Switch",
-      "On the Switch open Controllers → Change Grip/Order. It pairs by itself from there." +
-      (sw.selected && sw.known.length > 1 ? ` The other paired devices are refused while ${switchName(sw.selected)} is picked below.` : "")],
-    connected: ["good", "Connected", sw.address ? switchName(sw.address) : ""],
+    reconnecting: ["warn", "Reconnecting…", dongle ? "The adapter has to be plugged into the Switch, and the Switch on."
+      : "The Switch has to be on, and not on the Change Grip/Order screen."],
+    connecting: ["warn", pairing ? "Pairing mode" : dongle ? "Waiting for the adapter" : "Waiting for the Switch", dongle
+      ? pairing ? "Now put the adapter in the Switch in pairing mode, or unplug it and plug it back in. Stay out of Change Grip/Order: that would disconnect player 1."
+        : "The adapter has to be plugged into the Switch, and the Switch on."
+      : "On the Switch open Controllers → Change Grip/Order. It pairs by itself from there." +
+      (sw.selected && sw.known.length > 1 ? ` The other paired devices are refused while ${switchName(sw.selected, player)} is picked below.` : "")],
+    connected: ["good", "Connected", sw.address ? switchName(sw.address, player) : ""],
   };
-  const noAdapter = player === 1
-    ? ["", "No Bluetooth adapter", "This machine has no working Bluetooth adapter."]
-    : ["", "Needs a second Bluetooth adapter",
-      "A Switch tells controllers apart by their Bluetooth adapter, so player 2 needs one too. Plug a USB Bluetooth adapter into this machine; it shows up here by itself."];
-  const [dot, text, hint] = missing ? noAdapter : views[sw.state] || ["warn", sw.state, ""];
+  const [dot, text, hint] = missing ? ["", "No Bluetooth adapter", "This machine has no working Bluetooth adapter."] : views[sw.state] || ["warn", sw.state, ""];
   part(".dot").className = "dot " + dot;
   part(".link-text").textContent = text;
   part(".link-hint").textContent = hint;
@@ -408,7 +414,8 @@ function renderSwitch(player) {
   const on = sw.wanted !== "off";
   part(".connect-btn").textContent = on ? "Disconnect" : "Connect";
   part(".connect-btn").classList.toggle("primary", !on);
-  part(".pair-btn").disabled = pairing && sw.state !== "connected";
+  part(".connect-btn").disabled = missing && !on;
+  part(".pair-btn").disabled = missing || (pairing && sw.state !== "connected");
 
   renderDevices(player);
 }

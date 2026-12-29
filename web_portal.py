@@ -8,8 +8,7 @@ stick, switch two sticks between standard, podracing and two-player mode,
 see a diagram of the mapping in use, and edit the button mappings. With one
 stick plugged in it switches to single-stick mode by itself, and back when
 the second one returns. In two-player mode each stick is a controller of its
-own, which connects and pairs separately; the second one needs a second
-Bluetooth adapter (see SwitchLink).
+own, which connects and pairs separately (see SwitchLink).
 Everything is saved under ~/.config/HOSAS_Translator/ (the same files the
 GUI uses), so it comes back the way it was left - including reconnecting to
 the Switch on start.
@@ -60,6 +59,9 @@ MAX_SWITCH_NAME = 40
 RECONNECT_SECONDS = 20
 # How long a Switch that did make contact gets to finish connecting.
 HANDSHAKE_SECONDS = 45
+# On a shared adapter, calling an absent device takes radio time from the
+# player who is connected. Controller adapters call by themselves anyway.
+SHARED_RECONNECT_SECONDS = 120
 NEUTRAL_STATE = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.0, "active_buttons": set()}
 
 BUTTON_KEY = re.compile(r"\d{1,2}")
@@ -123,11 +125,19 @@ class SwitchLink:
     """One emulated Pro Controller and its connection to a Switch. Player 1's
     is the only one in use, except in two-player mode.
 
-    To a Switch a controller is a Bluetooth address, so each player has an
-    adapter of their own, and with it their own pairings and settings. Each
-    also has a thread of its own for all NXBT calls (the HTTP threads only
-    change what is wanted): starting a controller can take seconds, which
-    must not hold up the other player's input."""
+    To a Switch a controller is a Bluetooth address. So for both players to
+    be on the same Switch, player 2 needs either a second Bluetooth adapter in
+    this machine, or a controller adapter plugged into the Switch (such as a
+    GuliKit Hyperlink 2), which is a device of its own to connect to and poses
+    as a Switch. A second adapter is used when there is one. Otherwise the
+    players share the first one: every device paired with it belongs to one
+    of them (_split), and only one can listen for calls at a time.
+
+    Each player has a thread for all NXBT calls (the HTTP threads only change
+    what is wanted): starting a controller can take seconds, which must not
+    hold up the other player's input."""
+
+    _agent_lock = threading.Lock()
 
     def __init__(self, player, nx, agent, manager, read_state):
         self.player = player
@@ -146,7 +156,11 @@ class SwitchLink:
         self.link_error = None
         self.link_address = None
         self.adapter = None  # D-Bus path
+        self.shared = False  # whether that is the other player's adapter too
         self.known_switches = []
+        self._not_ours = []  # devices on the adapter that are the other player's
+        self._accepts_new = False
+        self._parked = False
         self._known_at = None
         self._index = None
         self._restart_link = False
@@ -226,13 +240,37 @@ class SwitchLink:
         # not disturb a working link: keep what we had, try again later.
         try:
             adapters = self.nx.get_available_adapters()
-            adapter = adapters[self.player - 1] if len(adapters) >= self.player else None
-            known = list(self.nx.get_switch_addresses(adapter)) if adapter else []
+            if self._index is not None and self.adapter in adapters:
+                adapter = self.adapter  # not while it's in use
+            else:
+                adapter = adapters[min(self.player, len(adapters)) - 1] if adapters else None
+            shared = self.player != 1 and adapter is not None and adapter == adapters[0]
+            known, not_ours = self._split(self.nx.get_switch_addresses(adapter) if adapter else [], shared)
         except Exception as exc:
             print(f"Player {self.player}: could not list the paired Switches: {exc}", flush=True)
         else:
-            self.adapter, self.known_switches = adapter, known
+            self.adapter, self.shared, self.known_switches, self._not_ours = adapter, shared, known, not_ours
         self._known_at = now  # last: until then status() doesn't call the adapter missing
+
+    def _split(self, paired, shared):
+        """(this player's, the other player's) of the devices paired with the
+        adapter. On the first adapter they are player 1's, except the ones
+        that player 2 paired there."""
+        second = config_store.get_setting("switch2_shared", []) if self.player == 1 or shared else []
+        ours = [address for address in paired if (address in second) == shared]
+        return ours, [address for address in paired if address not in ours]
+
+    def _sharing(self):
+        """The other players' links that use the same adapter right now."""
+        return [other for other in self.others if other.active and other.adapter == self.adapter]
+
+    def _accept_new(self, accept):
+        """Whether devices that aren't paired yet may pair for this player."""
+        with self._agent_lock:
+            self._accepts_new = accept
+            if self.agent is not None and self.adapter is not None:
+                self.agent.accept_new[adapter_number(self.adapter)] = accept or any(
+                    other._accepts_new for other in self._sharing())
 
     def _refuse(self, addresses):
         from nxbt_fixes import refuse_switches
@@ -240,7 +278,7 @@ class SwitchLink:
         if self.adapter is None:
             return
         try:
-            refuse_switches(addresses, self.adapter)
+            refuse_switches(addresses, self.adapter, self.known_switches)
         except Exception as exc:
             print(f"Player {self.player}: could not set which Switches to refuse: {exc}", flush=True)
 
@@ -258,10 +296,12 @@ class SwitchLink:
             self._waiting_since = now
         from nxbt_fixes import switch_is_connected  # only on Linux, with Bluetooth in use
 
+        disturbs = self.shared and any(other.link_state == "connected" for other in self._sharing())
+        interval = SHARED_RECONNECT_SECONDS if disturbs else RECONNECT_SECONDS
         waited = now - self._waiting_since
-        if not self.known_switches or waited < RECONNECT_SECONDS:
+        if not self.known_switches or waited < interval:
             return False
-        return waited >= HANDSHAKE_SECONDS or not switch_is_connected(self.adapter)
+        return waited >= interval + HANDSHAKE_SECONDS - RECONNECT_SECONDS or not switch_is_connected(self.adapter, self.known_switches)
 
     def _check(self, now):
         import nxbt
@@ -269,16 +309,26 @@ class SwitchLink:
         with self._lock:
             wanted = self.wanted if self.active else "off"
             restart, self._restart_link = self._restart_link, False
-        if self.active and (self._known_at is None or now - self._known_at > (10 if self.adapter else 2)):
+        lookup_age = float("inf") if self._known_at is None else now - self._known_at
+        if (self.adapter is None and lookup_age > 2) or (self.active and lookup_age > (10 if self.known_switches else 2)):
             # Kept fresh even while off, so the page can offer the choice
             # of Switch before connecting.
             self._refresh_known(now)
         if wanted == "off":
             self._forget_controller()
-            if self.player != 1 and self.link_state != "off" and self.adapter:
-                self._power_off()
+            if self.player != 1 and self.adapter and not self._parked:
+                # Player 2's device would otherwise keep calling, or the idle
+                # adapter still look like a controller to a pairing Switch.
+                if self.shared:
+                    self._refuse(self.known_switches)
+                elif self.link_state != "off":
+                    self._power_off()
+                self._parked = True
+            if self._accepts_new:
+                self._accept_new(False)
             self.link_state = "off"
             return
+        self._parked = False
         if self.adapter is None:  # not plugged in (any more)
             self._forget_controller()
             self.link_state = "starting"
@@ -291,6 +341,19 @@ class SwitchLink:
             self.link_state = "starting"
             return
 
+        if self.link_state != "connected" and any(other.is_pairing for other in self._sharing()):
+            # Only one can listen, and it has to be the one that is pairing.
+            self._forget_controller()
+            self._accept_new(False)
+            self.link_state = "paused"
+            return
+        if self.shared and wanted == "connect" and not self.known_switches:
+            # Player 2's own adapter is unplugged, or not up yet after a boot.
+            # Don't let just anything pair with the shared one meanwhile.
+            self._forget_controller()
+            self.link_state = "unpaired"
+            return
+
         if self._index is None:
             if now < self._retry_at:
                 return
@@ -299,8 +362,7 @@ class SwitchLink:
             # A Switch that was picked is the only known one let in. One this
             # machine doesn't know yet can only pair in pairing mode - or a
             # device deleted from the list would be back moments later.
-            if self.agent is not None:
-                self.agent.accept_new[adapter_number(self.adapter)] = wanted == "pair" or not self.known_switches
+            self._accept_new(wanted == "pair" or not self.known_switches)
             self._refuse([a for a in self.known_switches if a != selected] if selected in self.known_switches else [])
             if wanted == "connect":
                 last = self._setting("last_address")
@@ -310,7 +372,8 @@ class SwitchLink:
             self.link_state = "starting"
             self._waiting_since = None
             self._index = self.nx.create_controller(
-                nxbt.PRO_CONTROLLER, adapter_path=self.adapter, reconnect_address=addresses or None)
+                nxbt.PRO_CONTROLLER, adapter_path=self.adapter, reconnect_address=addresses or None,
+                refused=self._not_ours)
             self.link_error = None
             return
 
@@ -326,6 +389,9 @@ class SwitchLink:
         if state == "connected" and self.link_state != "connected":
             self.link_error = None
             self.link_address = info.get("last_connection")
+            self._accept_new(False)
+            if self.shared:
+                self._claim(self.link_address)
             self._refresh_known(now)
             self._save_setting("last_address", self.link_address)
             with self._lock:
@@ -343,6 +409,14 @@ class SwitchLink:
             self._retry_at = now + 1
             self.link_state = "starting"
 
+    def _claim(self, address):
+        """Makes a device on the shared adapter player 2's."""
+        second = config_store.get_setting("switch2_shared", [])
+        if address not in second:
+            config_store.set_setting("switch2_shared", [*second, address])
+            for other in self.others:
+                other._known_at = None  # look again, now without this one
+
     def _send_input(self):
         if self._index is None or self.link_state != "connected":
             return
@@ -352,10 +426,15 @@ class SwitchLink:
             self._last_packet = packet
 
     # -- called from HTTP threads ---------------------------------------
+    @property
+    def is_pairing(self):
+        return self.wanted == "pair" and self.link_state != "connected"
+
     def status(self):
         return {
             "available": self.nx is not None,
             "adapter": self.adapter is not None or self._known_at is None,  # not known yet: don't call it missing
+            "shared": self.shared,
             "wanted": self.wanted,
             "state": self.link_state,
             "error": self.link_error,
@@ -371,6 +450,8 @@ class SwitchLink:
         if not self.active:
             raise ValueError("There is only a second player in two-player mode.")
         action = data.get("action")
+        if action == "connect" and self.shared and not self.known_switches:
+            action = "pair"  # there is nothing to connect to yet
         if action in ("rename", "forget"):
             address = data.get("address")
             if address not in self.known_switches:
@@ -386,6 +467,10 @@ class SwitchLink:
                     self._restart_link = True
                 self.wanted = action
                 self.link_error = None
+                if action == "pair":
+                    for other in self._sharing():
+                        if other.is_pairing:  # one at a time: the last one asked for
+                            other.wanted = "connect" if other.known_switches else "off"
                 if action == "connect":
                     self._save_setting("autoconnect", True)
             elif action == "disconnect":
@@ -431,6 +516,9 @@ class SwitchLink:
             raise ValueError(f"Could not delete it: {exc}")
         if picked:
             self._save_setting("address", None)
+        if self.shared:
+            second = config_store.get_setting("switch2_shared", [])
+            config_store.set_setting("switch2_shared", [other for other in second if other != address])
         self.known_switches = [known for known in self.known_switches if known != address]
         if not any(address in other.known_switches for other in self.others):
             self._rename_switch(address, "")
