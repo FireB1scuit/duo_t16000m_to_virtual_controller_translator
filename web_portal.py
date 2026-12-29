@@ -44,7 +44,9 @@ import pygame
 import config_store
 import diagram
 from stick_engine import StickManager, list_stick_ports, throttle_sensitivity
-from switch_bridge import XBOX_TO_SWITCH, adapter_number, build_packet, start_pairing_agent
+from switch_bridge import (
+    DEFAULT_COLORS, XBOX_TO_SWITCH, adapter_number, build_packet, color_arguments, start_pairing_agent,
+)
 
 PAGE_PATH = Path(__file__).with_name("portal.html")
 MAX_BODY_BYTES = 64 * 1024
@@ -66,6 +68,7 @@ NEUTRAL_STATE = {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0, "lt": 0.0, "rt": 0.
 
 BUTTON_KEY = re.compile(r"\d{1,2}")
 HAT_KEY = re.compile(r"-?[01],-?[01]")
+COLOR = re.compile(r"#[0-9a-f]{6}")
 
 
 def clean_config(raw):
@@ -373,7 +376,7 @@ class SwitchLink:
             self._waiting_since = None
             self._index = self.nx.create_controller(
                 nxbt.PRO_CONTROLLER, adapter_path=self.adapter, reconnect_address=addresses or None,
-                refused=self._not_ours)
+                refused=self._not_ours, **color_arguments(self._setting("colors", DEFAULT_COLORS)))
             self.link_error = None
             return
 
@@ -442,6 +445,7 @@ class SwitchLink:
             "known": self.known_switches,
             "selected": self._setting("address"),
             "names": config_store.get_setting("switch_names", {}),
+            "colors": self._setting("colors", DEFAULT_COLORS),
         }
 
     def post(self, data):
@@ -484,6 +488,13 @@ class SwitchLink:
                 # Also while pairing: it decides which Switches are let in.
                 if self.wanted != "off" and address not in (None, self.link_address):
                     self._restart_link = True
+            elif action == "colors":
+                colors = {part: data.get(part) for part in DEFAULT_COLORS}
+                if not all(isinstance(color, str) and COLOR.fullmatch(color) for color in colors.values()):
+                    raise ValueError("A color has to look like #faa005.")
+                self._save_setting("colors", colors)
+                if self.is_pairing:
+                    self._restart_link = True  # the Switch asks for them while connecting: wait for it with these
             else:
                 raise ValueError("Unknown action.")
 

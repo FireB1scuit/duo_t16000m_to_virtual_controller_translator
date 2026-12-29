@@ -57,6 +57,10 @@ XBOX_TO_SWITCH = {
     "CAPTURE": "CAPTURE",
 }
 
+# The controller's colors on the Switch's screen, unless others were picked in
+# the portal: those of a Neon Orange Joy-Con. Any RGB color works.
+DEFAULT_COLORS = {"body": "#faa005", "buttons": "#0f0a00"}
+
 AGENT_PATH = "/hosas/agent"
 MAX_ADAPTERS = 16
 
@@ -142,6 +146,12 @@ def start_pairing_agent():
     return process
 
 
+def color_arguments(colors):
+    """Colors like DEFAULT_COLORS as arguments for NXBT's create_controller().
+    The Switch asks for them while connecting, so they can't change later."""
+    return {f"colour_{part}": list(bytes.fromhex(color[1:])) for part, color in colors.items()}
+
+
 def build_packet(nx, vs):
     packet = nx.create_input_packet()
     packet["L_STICK"]["X_VALUE"] = round(vs["lx"] * 100)
@@ -195,7 +205,9 @@ def main():
             + " - if it doesn't connect, open Controllers -> Change Grip/Order.",
             flush=True,
         )
-        return nx.create_controller(nxbt.PRO_CONTROLLER, adapter_path=adapter, reconnect_address=known or None)
+        colors = config_store.get_setting("switch_colors", DEFAULT_COLORS)
+        return nx.create_controller(
+            nxbt.PRO_CONTROLLER, adapter_path=adapter, reconnect_address=known or None, **color_arguments(colors))
 
     index = connect()
     ticker = Ticker(manager.config["poll_hz"])

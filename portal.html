@@ -71,6 +71,14 @@
   .device small.good { color: var(--good); font-weight: 600; }
   .device button { min-height: 40px; padding: 0 10px; font-size: 14px; flex: none; }
 
+  .colors { display: grid; gap: 8px; }
+  .swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; }
+  .swatches button { min-height: 0; aspect-ratio: 1; padding: 0; display: grid; place-items: center; }
+  .swatches button.on { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .swatches i { width: 36%; height: 36%; border-radius: 50%; }
+  .colors label { display: flex; align-items: center; gap: 8px; }
+  .colors input { flex: 1; min-width: 0; height: 46px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); cursor: pointer; }
+
   .tabs { display: flex; gap: 6px; }
   .tabs button { flex: 1; min-height: 40px; }
   .tabs button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -143,6 +151,15 @@
         <button class="connect-btn primary">Connect</button>
         <button class="pair-btn">Pairing mode</button>
       </div>
+      <div class="colors">
+        <span class="hint">Controller color on the Switch: <b class="color-name"></b></span>
+        <div class="swatches"></div>
+        <div class="row">
+          <label>Body <input type="color" data-part="body"></label>
+          <label>Buttons <input type="color" data-part="buttons"></label>
+        </div>
+        <p class="hint">Pick it before you open Change Grip/Order: the Switch takes the color over while pairing.</p>
+      </div>
       <div class="stack switch-pick">
         <span class="hint">Paired devices – pick the one to connect to</span>
         <div class="devices"></div>
@@ -193,6 +210,21 @@ const XBOX_LABELS = {
   LEFT_THUMB: "Left stick click", RIGHT_THUMB: "Right stick click", BACK: "Back", START: "Start", GUIDE: "Guide", CAPTURE: "Capture (Switch only)",
   LEFT_TRIGGER: "LT", RIGHT_TRIGGER: "RT",
 };
+// Nintendo's own Joy-Con colors: name, body, buttons (from switchbrew.org/wiki/Joy-Con#Colors).
+const JOYCON_COLORS = [
+  ["Neon Orange", "#faa005", "#0f0a00"], ["Neon Red", "#ff3c28", "#1e0a0a"], ["Red", "#e10f00", "#280a0a"],
+  ["Neon Pink", "#ff3278", "#28001e"], ["Neon Purple", "#b400e6", "#140014"], ["Blue", "#4655f5", "#00000a"],
+  ["Neon Blue", "#0ab9e6", "#001e1e"], ["Neon Green", "#1edc00", "#002800"], ["Neon Yellow", "#e6ff00", "#142800"],
+  ["Pastel Pink", "#ffafaf", "#372d2d"], ["Pastel Yellow", "#f5ff82", "#32332d"], ["Pastel Purple", "#f0cbeb", "#373037"],
+  ["Pastel Green", "#bcffc8", "#2d322d"], ["White", "#e6e6e6", "#323232"], ["Gray", "#828282", "#0f0f0f"],
+  ["Black", "#313131", "#0f0f0f"], ["Mario Red", "#f04614", "#1e1914"], ["Pokémon Scarlet", "#f07341", "#322d1e"],
+  ["Pokémon Violet", "#9650aa", "#32322d"], ["Pikachu Yellow", "#ffdc00", "#322800"], ["Eevee Brown", "#c88c32", "#281900"],
+  ["Labo Cardboard", "#d7aa73", "#1e1914"], ["Zelda Gold", "#d2be69", "#32322d"], ["Zelda Dark Blue", "#2d50f0", "#1e0f46"],
+  ["Zelda Dark Purple", "#500fc8", "#00051e"], ["Dragon Quest Royal Blue", "#1473fa", "#00000f"],
+  ["Fortnite Dark Blue", "#0084ff", "#000f1e"], ["Fortnite Yellow", "#ffcc00", "#1a1100"],
+  ["Splatoon 3 Blue", "#6455f5", "#28282d"], ["Splatoon 3 Yellow", "#c3fa05", "#1e1e28"],
+  ["Animal Crossing Green", "#82ff96", "#0a1e0a"], ["Animal Crossing Blue", "#96f5f5", "#0a1e28"],
+];
 const SWITCH_LABELS = { MINUS: "−", PLUS: "+", HOME: "Home", CAPTURE: "Capture" };
 
 let meta = null;
@@ -311,6 +343,25 @@ for (const player of [1, 2]) {
     if (linkOf(player).state === "connected" && !confirm("This drops the current connection to pair again. Continue?")) return;
     actLink(player, { action: "pair" });
   };
+  const box = cards[player].querySelector(".colors");
+  const pick = async (colors) => {
+    // On failure the page must not keep showing the new choice.
+    if (!(await actLink(player, { action: "colors", ...colors }))) box.dataset.key = "";
+  };
+  box.querySelector(".swatches").append(...JOYCON_COLORS.map(([name, body, buttons]) => {
+    const swatch = document.createElement("button");
+    swatch.title = name;
+    swatch.setAttribute("aria-label", name);
+    swatch.style.background = body;
+    swatch.append(document.createElement("i"));
+    swatch.firstChild.style.background = buttons;
+    swatch.onclick = () => pick({ body, buttons });
+    return swatch;
+  }));
+  const inputs = [...box.querySelectorAll("input")];
+  for (const input of inputs) {
+    input.onchange = () => pick(Object.fromEntries(inputs.map((each) => [each.dataset.part, each.value])));
+  }
 }
 
 function deviceRow(player, mac, state) {
@@ -378,6 +429,22 @@ function renderDevices(player) {
   list.replaceChildren(...rows);
 }
 
+function renderColors(player) {
+  const { colors, wanted, state } = linkOf(player);
+  const box = cards[player].querySelector(".colors");
+  // What the Switch sees of player 2 is the adapter plugged into it, not our controller.
+  // (No colors: the translator is still running an older version.)
+  const shown = colors && wanted === "pair" && state !== "connected" && !viaDongle(player);
+  box.style.display = shown ? "" : "none";
+  const key = JSON.stringify(colors);
+  if (!shown || box.dataset.key === key) return;  // unchanged: leave a color picker that is open alone
+  box.dataset.key = key;
+  for (const input of box.querySelectorAll("input")) input.value = colors[input.dataset.part];
+  const current = JOYCON_COLORS.findIndex(([, body, buttons]) => body === colors.body && buttons === colors.buttons);
+  box.querySelector(".color-name").textContent = current < 0 ? "Custom" : JOYCON_COLORS[current][0];
+  box.querySelectorAll(".swatches button").forEach((swatch, index) => swatch.classList.toggle("on", index === current));
+}
+
 function renderSwitch(player) {
   const sw = linkOf(player);
   const card = cards[player];
@@ -418,6 +485,7 @@ function renderSwitch(player) {
   part(".pair-btn").disabled = missing || (pairing && sw.state !== "connected");
 
   renderDevices(player);
+  renderColors(player);
 }
 
 function renderSticks() {
